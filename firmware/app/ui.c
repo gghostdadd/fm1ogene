@@ -28,7 +28,25 @@ static struct {
     int32_t pot;                 /* the MASTER pot when it last set VOLUME (-1: not read yet) */
     uint32_t pos[NHEAD];         /* where each head is on the tape, Q16 of the loop (from sound.c) */
     uint32_t wave_sig;           /* the tape's picture (wave_read) */
+    uint8_t mute;                /* the playheads muted (bit h) */
+    int8_t solo;                 /* the playhead soloed, -1: none */
+    uint8_t home_used;           /* a key was tapped while HOME was held: its release does not change the view */
+    uint8_t tap_h;               /* the last head tapped (double tap: solo), 0xFF: none */
+    uint32_t tap_ms, last_notes;
 } ui;
+
+#define TAP2_MS 350u     /* two taps of one key within this: solo */
+
+static int head_on(uint32_t h) { return h < 3u && (ui.solo >= 0 ? (int)h == ui.solo : !(ui.mute >> h & 1u)); }
+static int home_held(void) { return (fm1_in.buttons & panel_mask(B_HOME)) != 0; }
+
+static uint16_t mix565(uint16_t a, uint16_t b, uint32_t t)   /* a over b, t/256 of a */
+{
+    uint32_t r = ((a >> 11) * t + (b >> 11) * (256u - t)) >> 8;
+    uint32_t g = (((a >> 5) & 63u) * t + ((b >> 5) & 63u) * (256u - t)) >> 8;
+    uint32_t bl = ((a & 31u) * t + (b & 31u) * (256u - t)) >> 8;
+    return (uint16_t)(r << 11 | g << 5 | bl);
+}
 
 #define BAR_W 224        /* the tape strip's width */
 static uint32_t sig_head, sig_tape, sig_row[2], sig_hint;
@@ -247,6 +265,15 @@ static void draw_tape(void)
     int32_t i;
     cv_begin(240, TAPE_H, T_BG);
     cv_frame(2, 0, 236, TAPE_H - 2, T_LINE);
+    if (ui.play)                                 /* SPRAY: a faint band where each head's grains can start */
+        for (h = 0; h < 3u; h++) {
+            int32_t x0 = pos_x(ui.pos[h]) - BAR_X, x, w;
+            if (!head_on(h) || !head[h][HP_LEVEL] || !eng.gs[h].every || !eng.len)
+                continue;
+            w = (int32_t)((uint64_t)eng.gs[h].spray * (uint32_t)BAR_W / eng.len);
+            for (x = -w; x <= w; x++)            /* (round the loop's ends) */
+                cv_rect(BAR_X + (x0 + x + BAR_W) % BAR_W, 6, 1, 30, mix565(head_col(h), T_BG, 40u));
+        }
     {                                            /* the tape: its level as bars about the middle, or dots if empty */
         int32_t x, any = 0;
         cv_shade(BAR_X, 6, BAR_W, 30, 0, T_TEXT);
@@ -258,6 +285,31 @@ static void draw_tape(void)
         if (!any)
             cv_text_in(BAR_X, 13, BAR_W, &AF_S, ui.rec ? "RECORDING" : "EMPTY TAPE", T_DIM, T_BG);
     }
+    if (ui.play)                                 /* the grains sounding: each a bar over the tape it plays, in its
+                                                  * head's lane, as bright as its window is open; a tick where it
+                                                  * reads now (a chevron: backwards) */
+        for (h = 0; h < 3u; h++) {
+            uint32_t g;
+            int32_t y = 9 + (int32_t)h * 10;
+            for (g = 0; g < NGR; g++) {
+                grain_view_t v;
+                int32_t x, a, b;
+                uint16_t c;
+                if (!grain_view(h, g, &v))
+                    continue;
+                c = mix565(head_col(h), T_BG, v.bright);
+                x = pos_x(v.at);
+                a = v.span ? (v.rev ? x : x - v.span) : x;
+                b = v.span ? (v.rev ? x + v.span : x) : x;
+                for (; a <= b; a++)
+                    cv_rect(BAR_X + (a - BAR_X + BAR_W) % BAR_W, y + 1, 1, 2, c);
+                cv_rect(x, y - 1, 1, 6, c);
+                if (v.rev) {
+                    cv_rect(x - 1, y + 1, 1, 2, c);
+                    cv_rect(x - 2, y + 2, 1, 1, c);
+                }
+            }
+        }
     for (i = 0; i < 4; i++) {                    /* the selected head last: on top */
         uint32_t k = order[i];
         if (k == ui.sel)
@@ -267,20 +319,17 @@ static void draw_tape(void)
         break;
     }
     for (i = 0; i < 4; i++) {
-        int32_t x, w;
+        int32_t x;
         char b[4];
+        uint16_t c;
         h = order[i];
+        c = h < 3u && !head_on(h) ? T_DIM : head_col(h);    /* muted: dim */
         x = pos_x(ui.pos[h]);
-        if (h < 3u) {                            /* the grain's span, faint */
-            w = (int32_t)((uint32_t)head[h][HP_SIZE] * (uint32_t)BAR_W / tape_ms());
-            w = w < 2 ? 2 : w > BAR_W ? BAR_W : w;
-            cv_rect(x - w / 2 < BAR_X ? BAR_X : x - w / 2, 36, w, 2, head_col(h));
-        }
-        cv_rect(x - (h == ui.sel), 4, h == ui.sel ? 3 : 1, 34, head_col(h));
+        cv_rect(x - (h == ui.sel), 4, h == ui.sel ? 3 : 1, 34, c);
         str_cpy(b, h < 3u ? HEAD_NAME[h] : "R", sizeof b);
         x -= text_w(&AF_S, b) / 2;
         x = x < 4 ? 4 : x > 228 ? 228 : x;
-        cv_text(x, 40, &AF_S, b, head_col(h));
+        cv_text(x, 40, &AF_S, b, c);
     }
     cv_blit(0, TAPE_Y);
 }
@@ -321,7 +370,13 @@ static void draw_home_row(uint32_t r)            /* HOME: the playheads in two r
             fmt_value(b, &HEAD_DEF[HP_SPEED], head[h][HP_SPEED]);
             cv_text(x + 8, 20, &AF_M, b, head_col(h));
             cv_text_r(x + 110, 22, &AF_S, DIR_OPT[head[h][HP_DIR]], T_TEXT, T_BG);
-            cv_shade(x + 6, 54, 104, 6, head[h][HP_LEVEL] * 104 / 100, head_col(h));
+            cv_shade(x + 6, 54, 104, 6, head[h][HP_LEVEL] * 104 / 100, head_on(h) ? head_col(h) : T_DIM);
+            if ((int)h == ui.solo)
+                cv_track(x + 8, 38, &AF_S, "SOLO", 1, head_col(h));
+            else if (!head_on(h))
+                cv_track(x + 8, 38, &AF_S, "MUTED", 1, T_DIM);
+            if (!head[h][HP_DENS])
+                cv_text_r(x + 110, 38, &AF_S, "TAPE", T_MID, T_BG);
         } else {
             cv_text(x + 8, 20, &AF_M, ui.rec ? "REC" : "FROZEN", ui.rec ? T_REC : T_TEXT);
             num(b, recp[RP_INPUT]);
@@ -351,6 +406,8 @@ static const char *hint_text(void)
     static char b[40];
     if (flash_on())
         return ui.flash;
+    if (home_held())
+        return "KEYS 1-3: MUTE   TWICE: SOLO";
     if (syn_page())
         return ui.page == PG_SYN1 ? "SYNTH 1 OF 2   SEQ: MORE" : "SYNTH 2 OF 2   SEQ: BACK";
     if (ui.view == V_HOME) {                     /* the loop's length and the audio load */
@@ -400,9 +457,15 @@ static uint32_t tape_sig(void)
     uint32_t h = fnv(2166136261u, ui.sel), i;
     for (i = 0; i < NHEAD; i++)
         h = fnv(h, (uint32_t)pos_x(ui.pos[i]));
-    for (i = 0; i < 3u; i++)
-        h = fnv(h, (uint32_t)head[i][HP_SIZE]);
-    return fnv(fnv(fnv(h, tape_ms()), ui.wave_sig), ui.rec);
+    for (i = 0; i < 3u; i++) {
+        uint32_t g;
+        grain_view_t v;
+        h = fnv(fnv(fnv(h, (uint32_t)head_on(i)), eng.gs[i].spray), (uint32_t)(eng.gs[i].every != 0));
+        for (g = 0; g < NGR; g++)
+            h = fnv(h, grain_view(i, g, &v) ? (uint32_t)pos_x(v.at) << 16 ^ (uint32_t)v.span << 8 ^ v.bright >> 4 ^
+                                                 v.rev << 31 : 0xFFFFFFFFu);
+    }
+    return fnv(fnv(fnv(fnv(h, tape_ms()), ui.wave_sig), ui.rec), ui.play);
 }
 
 static uint32_t row_sig(uint32_t r)
@@ -412,8 +475,9 @@ static uint32_t row_sig(uint32_t r)
         for (k = 0; k < 2u; k++) {
             uint32_t hd = 2u * r + k;
             if (hd < 3u)
-                h = fnv(fnv(fnv(h, (uint32_t)head[hd][HP_SPEED]), (uint32_t)head[hd][HP_DIR]),
-                        (uint32_t)head[hd][HP_LEVEL]);
+                h = fnv(fnv(fnv(fnv(fnv(h, (uint32_t)head[hd][HP_SPEED]), (uint32_t)head[hd][HP_DIR]),
+                                (uint32_t)head[hd][HP_LEVEL]), (uint32_t)head_on(hd) | ((int)hd == ui.solo) << 1),
+                        (uint32_t)head[hd][HP_DENS]);
         }
         return fnv(fnv(fnv(h, ui.rec), (uint32_t)recp[RP_INPUT]), ui.preset);
     }
@@ -470,7 +534,7 @@ static void btn_down(uint32_t b)
     case B_LFO: go_page(PG_DRIFT); break;
     case B_FX: go_page(PG_TAPE); break;
     case B_GLO: go_page(PG_GLOBAL); break;
-    case B_HOME: ui.view = ui.view == V_HOME ? V_PAGE : V_HOME; break;
+    case B_HOME: ui.home_used = 0; break;        /* (it changes the view when let go: held, it mutes) */
     case B_SCL:
         ui.snap = (uint8_t)((ui.snap + 1u) % NSNAP);
         for (h = 0; h < 3u; h++)
@@ -509,6 +573,42 @@ static void btn_down(uint32_t b)
         flash(t);
         break;
     }
+}
+
+static void head_tap(uint32_t h)                 /* HOME held, key h + 1: mute it; twice quickly: solo it */
+{
+    char t[28];
+    ui.home_used = 1;
+    if (ui.tap_h == h && fm1_ms - ui.tap_ms < TAP2_MS) {
+        ui.mute ^= (uint8_t)(1u << h);           /* (the first tap's mute undone) */
+        ui.solo = ui.solo == (int8_t)h ? -1 : (int8_t)h;
+        ui.tap_h = 0xFFu;
+        str_cpy(t, ui.solo < 0 ? "SOLO OFF" : "SOLO PLAYHEAD ", sizeof t);
+        if (ui.solo >= 0)
+            cat(t, HEAD_NAME[h], sizeof t);
+    } else {
+        ui.mute ^= (uint8_t)(1u << h);
+        ui.tap_h = (uint8_t)h;
+        ui.tap_ms = fm1_ms;
+        str_cpy(t, "PLAYHEAD ", sizeof t);
+        cat(t, HEAD_NAME[h], sizeof t);
+        cat(t, ui.mute >> h & 1u ? " MUTED" : " ON", sizeof t);
+    }
+    flash(t);
+}
+
+static void home_keys(void)                      /* HOME: held with keys, mute and solo; let go alone, the view */
+{
+    uint32_t now = fm1_in.notes, down = now & ~ui.last_notes, k;
+    ui.last_notes = now;
+    if (home_held()) {
+        if (down)
+            ui.home_used = 1;
+        for (k = 0; k < 3u; k++)
+            if (down >> k & 1u)
+                head_tap(k);
+    }
+    snd_heads = (uint8_t)(ui.solo >= 0 ? 1u << ui.solo : 7u & ~ui.mute);
 }
 
 static void knob_turn(uint32_t k, int32_t s)
@@ -622,6 +722,10 @@ static void ui_init(void)
     ui.tape_q = (uint8_t)glob[GP_TAPE];
     tape_mode(ui.tape_q, (uint32_t)recp[RP_LENGTH]);
     snd_play = snd_rec = snd_hold = 0;
+    ui.mute = 0;
+    ui.solo = -1;
+    ui.tap_h = 0xFFu;
+    snd_heads = 7u;
     snd_preset = 0;
     cur_preset = 0;
     snd_oct = 0;
@@ -631,10 +735,14 @@ static void ui_init(void)
 static void ui_frame(void)
 {
     uint32_t pressed = fm1_in.buttons & ~ui.last_buttons, b;
+    uint32_t released = ui.last_buttons & ~fm1_in.buttons;
     ui.last_buttons = fm1_in.buttons;
     for (b = 0; b < NB; b++)
         if (pressed & panel_mask(b))
             btn_down(b);
+    if ((released & panel_mask(B_HOME)) && !ui.home_used)
+        ui.view = ui.view == V_HOME ? V_PAGE : V_HOME;
+    home_keys();
     encoders();
     master_pot();
     grains_apply();

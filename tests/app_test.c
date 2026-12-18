@@ -572,6 +572,14 @@ static void smooth_grains(void)                         /* grains that add up to
     tape_like = 1;
 }
 
+static void glided(void)                                /* every head's level already where LEVEL puts it (no 25 ms
+                                                         * glide: for checks that measure at once) */
+{
+    uint32_t h;
+    for (h = 0; h < 3u; h++)
+        eng.hl[h] = (snd_heads >> h & 1u) ? head[h][HP_LEVEL] * 327 : 0;
+}
+
 static void play_from(uint32_t q16_of_rec)              /* playhead 1 alone from where the record head was at q16 */
 {
     smooth_grains();
@@ -580,6 +588,7 @@ static void play_from(uint32_t q16_of_rec)              /* playhead 1 alone from
     head[0][HP_LEVEL] = 100;
     head[0][HP_PAN] = 0;
     eng.hp[0] = (uint32_t)((uint64_t)eng.len * q16_of_rec >> 16) << 12;
+    glided();
     snd_play = 1;
 }
 
@@ -695,6 +704,7 @@ static void solo(uint32_t h, uint32_t speed, uint32_t dir)   /* playhead h alone
     eng.hp[h] = dir == 1u ? (eng.rp - 200u) << 12 : 0u;
     smooth_grains();
     grains_reset();
+    glided();
     snd_play = 1;
 }
 
@@ -714,6 +724,7 @@ static void three_heads(void)
     check("playhead 2 REV: backwards, 440 Hz", fabs(pitch(buf, SEC / 8u) - 440.0) < 4.4);
     solo(2, 100, 0);
     head[2][HP_LEVEL] = 0;
+    render(SEC / 20u);                                  /* (its 25 ms glide down) */
     render(SEC / 8u);
     check("LEVEL 0: a head is silent (and still moves)", peak(buf, SEC / 8u / CTL * CTL) == 0 && eng.hp[2] > 0u);
     solo(0, 100, 0);
@@ -871,8 +882,8 @@ static void grain_tests(void)
     check("scattered short square grains: sound, no clicks (largest step under a quarter of the peak)",
           pk > 2000 && max_step(buf, SEC / 2u) < pk / 4);
     head[0][HP_LEVEL] = 0;
-    render(64);
-    check("LEVEL 0: the head's grains end", grains_on(0) == 0u);
+    render(SEC / 20u);
+    check("LEVEL 0: the head's grains end (after a 25 ms glide down)", grains_on(0) == 0u);
     snd_play = 0;
     tape_like = 0;
 }
@@ -973,6 +984,183 @@ static void tape_screen(void)                           /* the strip shows what 
     reset_ui();
 }
 
+static int lane_has(uint32_t h, uint32_t lo, uint32_t hi)   /* a grain mark of head h (window lo..hi /256) on screen */
+{
+    uint32_t t;
+    for (t = lo; t <= hi; t++)
+        if (has_colour(TAPE_Y + 6u, TAPE_Y + 36u, mix565(HEAD_COL[h], T_BG, t)))
+            return 1;
+    return 0;
+}
+
+static void mute_solo(void)                             /* HOME held + keys 1-3: mute, solo; HOME alone: the view */
+{
+    int32_t before, fading, after;
+    reset_ui();
+    record_a4(1);
+    play_from(0);
+    tape_like = 1;
+    host_press(B_HOME, 1);
+    frames(1);
+    check("HOME held: the hint says what the keys do", str_eq(hint_text(), "KEYS 1-3: MUTE   TWICE: SOLO") &&
+                                                           ui.view == V_PAGE);
+    fm1_in.notes = 1u;
+    frames(1);
+    check("HOME + key 1: playhead 1 muted, no note played",
+          (ui.mute & 1u) && !(snd_heads & 1u) && voices_on() == 0u && str_eq(ui.flash, "PLAYHEAD 1 MUTED"));
+    fm1_in.notes = 0;
+    frames(1);
+    host_press(B_HOME, 0);
+    frames(1);
+    check("HOME let go after muting: the view stays", ui.view == V_PAGE);
+    fm1_ms += 400;                                      /* (not a double tap) */
+    host_press(B_HOME, 1);
+    frames(1);
+    fm1_in.notes = 1u;
+    frames(1);
+    host_press(B_HOME, 0);
+    frames(1);
+    check("a key pressed with HOME, HOME let go first: still no note (until the key is let go); unmuted",
+          voices_on() == 0u && ui.mute == 0u && ui.solo == -1 && snd_heads == 7u);
+    fm1_in.notes = 0;
+    frames(2);
+    fm1_in.notes = 1u;
+    frames(1);
+    check(".. then the key plays again", voices_on() == 1u);
+    fm1_in.notes = 0;
+    frames(1);
+    snd_reset(0);
+    record_a4(1);
+    play_from(0);
+    tape_like = 1;
+    render(SEC / 8u);
+    before = peak(buf, SEC / 8u);
+    ui.mute = 1u;
+    host_frame();
+    render(CTL * 8u);
+    fading = peak(buf, CTL * 8u);
+    render(SEC / 20u);
+    render(SEC / 8u);
+    after = peak(buf, SEC / 8u);
+    check("mute: the head glides out (still sounding 6 ms on, silent after 25 ms), and keeps moving",
+          before > 3000 && fading > before / 2 && after == 0 && eng.hp[0] > 0u);
+    ui.mute = 0;
+    frames(1);
+
+    reset_ui();
+    host_press(B_HOME, 1);
+    frames(1);
+    fm1_in.notes = 2u;
+    frames(1);
+    fm1_in.notes = 0;
+    frames(1);
+    fm1_in.notes = 2u;
+    frames(1);
+    fm1_in.notes = 0;
+    frames(1);
+    check("HOME + key 2 twice quickly: solo playhead 2 (its mute undone)",
+          ui.solo == 1 && ui.mute == 0u && snd_heads == 2u && str_eq(ui.flash, "SOLO PLAYHEAD 2"));
+    host_press(B_HOME, 0);
+    frames(1);
+    press(B_HOME);
+    check("HOME tapped alone: the HOME view, which shows SOLO and MUTED",
+          ui.view == V_HOME && (ui.mute = 4u, frames(1), has_colour(ROW_Y0, ROW_Y0 + ROW_H * 2, T_DIM)));
+    host_png("build/shots/home_solo.png");
+    host_press(B_HOME, 1);
+    frames(1);
+    fm1_in.notes = 2u;
+    frames(1);
+    fm1_in.notes = 0;
+    frames(1);
+    fm1_in.notes = 2u;
+    frames(1);
+    fm1_in.notes = 0;
+    frames(1);
+    host_press(B_HOME, 0);
+    frames(1);
+    check("twice again: solo off, playhead 3 still muted", ui.solo == -1 && snd_heads == 3u &&
+                                                               str_eq(ui.flash, "SOLO OFF") && ui.view == V_HOME);
+    fm1_ms += 400;
+    host_press(B_HOME, 1);
+    frames(1);
+    fm1_in.notes = 4u;
+    frames(1);
+    fm1_in.notes = 0;
+    fm1_ms += 400;                                      /* (slower than a double tap) */
+    frames(1);
+    fm1_in.notes = 4u;
+    frames(1);
+    fm1_in.notes = 0;
+    frames(1);
+    host_press(B_HOME, 0);
+    frames(1);
+    check("two slow taps: muted, then on again (no solo)", ui.solo == -1 && snd_heads == 3u);
+    ui.mute = 0;
+    ui.solo = -1;
+    snd_play = 0;
+    tape_like = 0;
+    press(B_HOME);
+    frames(1);
+}
+
+static void tape_mode_off(void)                         /* DENSITY OFF: a head plays as tape */
+{
+    reset_ui();
+    select_head(H_P1);
+    press(B_ENV);
+    detents(EN_K4, -1, 5);
+    check("DENSITY down past 1: OFF", head[0][HP_DENS] == 0 && (grains_apply(), eng.gs[0].every == 0));
+    record_a4(1);
+    play_from(0);
+    tape_like = 0;
+    head[0][HP_DENS] = 0;
+    head[0][HP_SCAN] = 0;                               /* (ignored: OFF travels at SPEED) */
+    head[0][HP_SPEED] = 200;
+    head[0][HP_SPRAY] = 100;
+    head[0][HP_JITTER] = 100;
+    render(SEC / 8u);
+    check("DENSITY OFF: the head moves at SPEED and plays plain tape (880 Hz), no grains",
+          eng.hp[0] > (2000u << 12) && grains_on(0) == 0u && fabs(pitch(buf, SEC / 8u) - 880.0) < 8.8);
+    head[0][HP_DENS] = 2;
+    snd_play = 0;
+}
+
+static void grain_screen(void)                          /* the grains drawn over the tape, and the spray zone */
+{
+    uint32_t i, changed = 0, sig;
+    reset_ui();
+    record_a4(1);
+    play_from(0);
+    tape_like = 0;
+    ui.play = snd_play = 1;
+    head[0][HP_SCAN] = 0;                               /* frozen: the heads stand still, only grains move */
+    head[0][HP_SPRAY] = 60;
+    head[0][HP_SIZE] = 300;
+    head[0][HP_DENS] = 4;
+    head[0][HP_REVERSE] = 50;
+    eng.hp[0] = (eng.len / 2u) << 12;
+    frames(3);
+    check("grains drawn in playhead 1's lane, each as bright as its window", lane_has(0, 60, 255));
+    check("the spray zone: a faint band of playhead 1's colour", has_colour(TAPE_Y + 6u, TAPE_Y + 36u,
+                                                                            mix565(HEAD_COL[0], T_BG, 40u)));
+    sig = sig_tape;
+    for (i = 0; i < 20u; i++) {
+        frames(1);
+        changed += sig_tape != sig;
+        sig = sig_tape;
+    }
+    check("a frozen head's grains still move on screen (the strip redraws)", changed >= 15u);
+    host_png("build/shots/grains_tape.png");
+    ui.mute = 1u;
+    frames(4);
+    check("muted: no grain marks, no spray zone, the head dim", !lane_has(0, 60, 255) &&
+          !has_colour(TAPE_Y + 6u, TAPE_Y + 36u, mix565(HEAD_COL[0], T_BG, 40u)));
+    ui.mute = 0;
+    ui.play = snd_play = 0;
+    frames(2);
+    check("PLAY off: no grain marks", !lane_has(0, 60, 255));
+}
+
 int main(void)
 {
     if (system("mkdir -p build/shots"))
@@ -986,6 +1174,9 @@ int main(void)
     synth_pages();
     synth_sound();
     tape_screen();
+    mute_solo();
+    tape_mode_off();
+    grain_screen();
     puts(failed ? "APP TEST FAILED" : "app test passed");
     return failed ? 1 : 0;
 }

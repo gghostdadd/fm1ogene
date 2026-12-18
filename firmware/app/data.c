@@ -28,6 +28,7 @@ typedef struct {
 } pdef_t;
 
 static const char *const DIR_OPT[] = {"FWD", "REV", "PING"};
+static const char *const DENS_OPT[] = {"OFF", "1", "2", "3", "4"};   /* OFF: no grains, the head plays as tape */
 static const char *const TARGET_OPT[] = {"SPEED", "POS", "LEVEL", "PAN"};
 static const char *const TAPEQ_OPT[] = {"HI", "MID", "LO"};
 static const char *const SNAP_NAME[NSNAP] = {"OCT", "5TH", "FREE"};
@@ -70,7 +71,7 @@ static const pdef_t HEAD_DEF[NHP] = {
     {"SPEED", 25, 800, 100, 1, F_SPEED, 0},   {"SCAN", 0, 800, 100, 1, F_SCAN, 0},
     {"LEVEL", 0, 100, 70, 1, F_PCT, 0},       {"PAN", -50, 50, 0, 1, F_PAN, 0},
     {"SIZE", 20, 800, 200, 1, F_TIME, 0},      {"SPRAY", 0, 100, 10, 1, F_PCT, 0},
-    {"SHAPE", 0, 100, 40, 1, F_PCT, 0},       {"DENSITY", 1, 4, 2, 1, F_NUM, 0},
+    {"SHAPE", 0, 100, 40, 1, F_PCT, 0},       {"DENSITY", 0, 4, 2, 1, F_OPT, DENS_OPT},
     {"RATE", 0, 100, 20, 1, F_PCT, 0},        {"DEPTH", 0, 100, 15, 1, F_PCT, 0},
     {"TARGET", 0, 3, 1, 1, F_OPT, TARGET_OPT}, {"WANDER", 0, 100, 30, 1, F_PCT, 0},
     {"DIRECTION", 0, 2, 0, 1, F_OPT, DIR_OPT}, {"REVERSE", 0, 100, 0, 1, F_PCT, 0},

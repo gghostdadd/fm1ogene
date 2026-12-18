@@ -20,12 +20,12 @@ The FM-1 has no audio input: the synth is the only source.
 | PRESETS | scene 1–8: turning selects and loads a scene |
 | KNOB 1–4 | the four values of the page on screen |
 | EDIT | page PLAYHEAD 1: SPEED (the grains' pitch), SCAN (how fast the head travels), LEVEL, PAN; press again for PLAYHEAD 2: DIRECTION, REVERSE (the chance a grain plays backwards), JITTER (random pitch per grain), FINE (cents) |
-| ENV | page GRAINS: SIZE, SPRAY, SHAPE, DENSITY (of the selected playhead) |
+| ENV | page GRAINS: SIZE, SPRAY, SHAPE, DENSITY (OFF, 1–4; OFF: the head plays plain tape, travelling at SPEED) |
 | LFO | page DRIFT: RATE, DEPTH, TARGET, WANDER (of the selected playhead) |
 | FX | page TAPE: FEEDBACK, SATURATE, WOW, TONE (shared) |
 | SCL | speed snapping, cycles OCTAVES → FIFTHS → FREE (shown in the header) |
 | GLO | page GLOBAL: TAPE (quality), VOLUME, DRY, MIDI CH |
-| HOME | the overview: the tape strip and all heads |
+| HOME | tapped: the overview, the tape strip and all heads. Held: keys 1–3 (the lowest) mute / unmute playheads 1–3, and two taps within 350 ms solo that head (again: solo off); keys pressed with HOME play no note until let go. Mutes glide over ~25 ms and a muted head keeps travelling |
 | REC | recording on / off. Off freezes the tape (the playheads keep reading) |
 | PLAY | the playheads run / stop (stopped: silent, the tape is kept) |
 | ARP | HOLD: the held notes latch and keep sounding (a drone for the tape) until ARP again |
@@ -52,7 +52,11 @@ titles, levels as ░ bars. Colour is used only for the heads: playhead 1 red, 2
   line, each playhead as a coloured marker with a faint span showing its grain size; frozen tape is drawn dimmer.
 - **Page (86–222):** four boxed values in a 2 × 2 grid (label, value, a ░ bar), in the selected head's colour.
 - **Hint line (224–240):** what the controls do now, or a message (SAVED, SCENE 3, TAPE CLEARED).
-- **HOME:** the tape strip larger, and one line per head: speed, direction, level as a bar.
+- **HOME:** the tape strip larger, and one line per head: speed, direction, level as a bar, MUTED / SOLO, TAPE
+  (DENSITY OFF).
+- **Grains on the tape strip (PLAY on):** each head's SPRAY as a faint band of its colour around it; each grain
+  sounding as a mark in its head's lane (heads 1, 2, 3 top to bottom), as long as the tape it plays and as bright as
+  its window is open, a tick where it reads now (a chevron: backwards). A muted head is drawn dim, without grains.
 
 The platform's start-up and recovery screens stay as they are.
 
@@ -82,9 +86,8 @@ The platform's start-up and recovery screens stay as they are.
   sin² halves (SHAPE 0: all fade, a Hann; 100: ~1 % fades, near-square; overlapping fades sum to 1, and a gain
   brings the windows' sum back to ~1), started up to SPRAY % of a second of tape either side of the head
   (wrapping round the loop), REVERSE % of them backwards, JITTER % of half an octave of random pitch each, FINE
-  ±50 cents.
-  DIRECTION FWD / REV / PING-PONG, LEVEL, PAN; grains SIZE 20–800 ms,
-  SPRAY (random offset around the head), SHAPE (soft Hann .. near-square), DENSITY (overlapping grains, 1–4);
+  ±50 cents. DENSITY OFF: no grains, the head reads the tape where it is, travelling at SPEED (SCAN unused).
+  DIRECTION FWD / REV / PING-PONG, LEVEL (glides ~25 ms), PAN;
   DRIFT: an LFO with RATE, DEPTH, TARGET (speed, position, level, pan) and WANDER (smooth randomness). Reading
   interpolates (linear in v1).
 - **Tape colour (FX):** SATURATE (soft clip on writing), WOW (slow pitch wobble of all heads), TONE (tilt filter on
