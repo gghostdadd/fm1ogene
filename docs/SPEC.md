@@ -29,7 +29,7 @@ The FM-1 has no audio input: the synth is the only source.
 | REC | recording on / off. Off freezes the tape (the playheads keep reading) |
 | PLAY | the playheads run / stop (stopped: silent, the tape is kept) |
 | ARP | HOLD: the held notes latch and keep sounding (a drone for the tape) until ARP again |
-| SEQ | SOON (spare in v1) |
+| SEQ | the SYNTH pages for the current ALGORITHM preset: page 1 ATTACK, RELEASE, BRIGHT, COLOUR; press again for page 2 DECAY, SUSTAIN, NOISE, DETUNE |
 | SAVE | saves the current state into the selected scene |
 | MASTER pot | output level (sets VOLUME once moved) |
 
@@ -58,8 +58,12 @@ The platform's start-up and recovery screens stay as they are.
 
 ## Sound
 
-- **Synth:** 4 voices, a soft subtractive voice (triangle / saw blend, one-pole low-pass, slow attack and release),
-  8 presets chosen with ALGORITHM. v1 has no synth page: the presets cover it.
+- **Synth:** 4 voices of two-operator FM (a sine modulating a sine; with DETUNE a second carrier a few cents off at a
+  quarter of the level, a shimmer), an amplitude envelope (ATTACK 1 ms–4 s, DECAY and RELEASE 10 ms–8 s to ~−43 dB,
+  SUSTAIN), an FM index that glides from a bite to a steady depth (BRIGHT 0–100: 0 a pure sine, 50 the preset as
+  designed, 100 twice the depth), COLOUR (the modulator's ratio to the note: 0.5, 1, 1.5, 2, 3, 3.5, 4, 5.4, 7),
+  NOISE (filtered). 8 presets chosen with ALGORITHM (PAD, GLASS, REED, BOW, AIR, BELL, DUST, SUB), each editable
+  on the SYNTH pages; the edits stay with their preset (and are saved with the scenes, milestone 6).
 - **Tape:** mono, a circular buffer in the pool (~300 KB). Quality (GLOBAL TAPE), changing it clears the tape:
 
   | Setting | Format | Length |
@@ -70,15 +74,19 @@ The platform's start-up and recovery screens stay as they are.
 
   ADPCM would be longer but cannot be read backwards or from any point cheaply, so it is left out.
 - **Record head:** writes input × INPUT + old tape × FEEDBACK (sound-on-sound); REC off writes nothing.
-- **Playheads (3):** each reads the tape in grains: SPEED 0.25 × .. 2.00 × (a magnitude: DIRECTION gives the way;
-  snapped per SCL: octaves 0.25 / 0.5 / 1 / 2 ×; fifths add 0.38, 0.75 and 1.5 ×; FREE in steps of 0.01 ×),
+- **Playheads (3):** each reads the tape in grains: SPEED 0.25 × .. 8.00 × (a magnitude: DIRECTION gives the way;
+  tape-style, faster is higher; snapped per SCL: octaves 0.25 / 0.5 / 1 / 2 / 4 / 8 ×; fifths add 0.38, 0.75, 1.5,
+  3 and 6 ×; FREE in steps of 0.01 × up to 2 ×, 0.02 × up to 4 ×, 0.05 × above). With the grains (milestone 3) a
+  separate SCAN sets how fast a head travels along the tape, apart from the grains' pitch (SPEED), so heads can race
+  across the tape without rising in pitch.
   DIRECTION FWD / REV / PING-PONG, LEVEL, PAN; grains SIZE 20–800 ms,
   SPRAY (random offset around the head), SHAPE (soft Hann .. near-square), DENSITY (overlapping grains, 1–4);
   DRIFT: an LFO with RATE, DEPTH, TARGET (speed, position, level, pan) and WANDER (smooth randomness). Reading
   interpolates (linear in v1).
 - **Tape colour (FX):** SATURATE (soft clip on writing), WOW (slow pitch wobble of all heads), TONE (tilt filter on
   the playheads' sum).
-- **Output:** the playheads' sum, panned, plus the synth itself at DRY; VOLUME and the MASTER pot.
+- **Output:** the playheads' sum, panned, plus the synth itself at DRY; VOLUME and the MASTER pot; a soft knee from
+  −6 dB bends three loud heads into full scale instead of clipping.
 
 ## Timing
 
@@ -87,7 +95,7 @@ No sequencer and no tempo in v1. HOLD (ARP) latches notes for a drone. Everythin
 ## What is stored
 
 - Settings (one record): the selected scene, snapping mode, GLOBAL page, octave.
-- 8 scenes (one record each): the synth preset, all three playheads (playhead, grain, drift values), the record head
+- 8 scenes (one record each): the synth preset and the SYNTH pages' edits, all three playheads (playhead, grain, drift values), the record head
   and the TAPE page.
 - The tape audio is not stored.
 
@@ -101,12 +109,13 @@ No sequencer and no tempo in v1. HOLD (ARP) latches notes for a drone. Everythin
 
 - The monospace face: an OFL font (IBM Plex Mono or JetBrains Mono) through `tools/gen_aa_font.py --face`; the
   box-drawing characters drawn as lines rather than glyphs.
-- How many grains three playheads can afford at once: measured on the unit in milestone 2.
+- How many grains three playheads can afford at once: three heads without grains measured 4 % CPU on the unit
+  (milestone 2), so there is ample room.
 - Whether the playheads should also feed back into the tape (Morphagene-style layering), as a later option.
 
 ## Out of scope for v1
 
-Audio input, saving the tape audio, a sequencer or arpeggiator, MIDI clock, MIDI out, a synth edit page.
+Audio input, saving the tape audio, a sequencer or arpeggiator, MIDI clock, MIDI out.
 
 ## Milestones
 
@@ -116,7 +125,7 @@ Each milestone is installed and checked on the real FM-1 before the next starts.
 1. **Skeleton:** every page and control showing its values (SOON where not built), the synth on the keys, the tape
    recording, playhead 1 at normal speed. Measure the CPU load on the unit.
 2. **Three playheads:** speed, direction, level, pan, the snapping modes.
-3. **Grains:** size, spray, shape, density.
+3. **Grains:** size, spray, shape, density; SCAN (travel apart from pitch).
 4. **Tape:** feedback, record head page, saturate, wow, tone, the three quality settings.
 5. **Drift:** the LFOs.
 6. **Scenes and MIDI:** saving, PRESETS, CCs, HOLD over MIDI; the HOME screen finished.

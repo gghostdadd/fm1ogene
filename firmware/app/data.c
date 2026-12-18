@@ -5,8 +5,9 @@
  * (milestone 1a: nothing here reaches the sound yet but VOLUME). */
 
 enum { H_P1, H_P2, H_P3, H_REC, NHEAD };                      /* SELECT: the three playheads, then the record head */
-enum { PG_HEAD, PG_GRAIN, PG_DRIFT, PG_TAPE, PG_GLOBAL, NPG }; /* EDIT ENV LFO FX GLO */
-enum { F_NUM, F_PCT, F_SPEED, F_PAN, F_OPT, F_MS, F_SIGNED, F_CH, F_ACT };
+enum { PG_HEAD, PG_GRAIN, PG_DRIFT, PG_TAPE, PG_GLOBAL, PG_SYN1, PG_SYN2, NPG }; /* EDIT ENV LFO FX GLO SEQ SEQ */
+enum { F_NUM, F_PCT, F_SPEED, F_PAN, F_OPT, F_MS, F_SIGNED, F_CH, F_ACT, F_TIME };
+enum { SP_ATTACK, SP_RELEASE, SP_BRIGHT, SP_COLOUR, SP_DECAY, SP_SUSTAIN, SP_NOISE, SP_DETUNE, NSP }; /* SYNTH 1, 2 */
 enum { SN_OCT, SN_FIFTH, SN_FREE, NSNAP };                     /* SCL: how SPEED snaps */
 enum { HP_SPEED, HP_DIR, HP_LEVEL, HP_PAN, HP_SIZE, HP_SPRAY, HP_SHAPE, HP_DENS,
        HP_RATE, HP_DEPTH, HP_TARGET, HP_WANDER, NHP };          /* a playhead's 12 values: page p, knob k = 4p + k */
@@ -15,6 +16,8 @@ enum { TP_FEEDBACK, TP_SATURATE, TP_WOW, TP_TONE };
 enum { GP_TAPE, GP_VOLUME, GP_DRY, GP_MIDICH };
 #define NSCENE 8u
 #define NPRESET 8u
+
+static int16_t clamp16(int32_t v, int32_t lo, int32_t hi) { return (int16_t)(v < lo ? lo : v > hi ? hi : v); }
 
 typedef struct {
     const char *label;
@@ -28,12 +31,41 @@ static const char *const TARGET_OPT[] = {"SPEED", "POS", "LEVEL", "PAN"};
 static const char *const TAPEQ_OPT[] = {"HI", "MID", "LO"};
 static const char *const SNAP_NAME[NSNAP] = {"OCT", "5TH", "FREE"};
 static const char *const PRESET_NAME[NPRESET] = {"PAD", "GLASS", "REED", "BOW", "AIR", "BELL", "DUST", "SUB"};
-static const char *const PAGE_NAME[NPG] = {"PLAYHEAD", "GRAINS", "DRIFT", "TAPE", "GLOBAL"};
+static const char *const PAGE_NAME[NPG] = {"PLAYHEAD", "GRAINS", "DRIFT", "TAPE", "GLOBAL", "SYNTH", "SYNTH"};
 static const char *const HEAD_NAME[NHEAD] = {"1", "2", "3", "REC"};
+
+/* the synth's pages (SEQ): the current ALGORITHM preset's sound. COLOUR is the FM modulator's ratio to the note */
+static const char *const COLOUR_OPT[] = {"0.5", "1", "1.5", "2", "3", "3.5", "4", "5.4", "7"};
+static const uint16_t COLOUR_X100[] = {50, 100, 150, 200, 300, 350, 400, 540, 700};
+static const pdef_t SYN_DEF[NSP] = {
+    {"ATTACK", 1, 4000, 10, 1, F_TIME, 0},    {"RELEASE", 10, 8000, 500, 1, F_TIME, 0},
+    {"BRIGHT", 0, 100, 50, 1, F_NUM, 0},      {"COLOUR", 0, 8, 1, 1, F_OPT, COLOUR_OPT},
+    {"DECAY", 10, 8000, 500, 1, F_TIME, 0},   {"SUSTAIN", 0, 100, 80, 1, F_PCT, 0},
+    {"NOISE", 0, 100, 0, 1, F_PCT, 0},        {"DETUNE", 0, 50, 0, 1, F_NUM, 0},
+};
+/* each preset's own starting sound (BRIGHT 50: the FM depth as designed; DETUNE in cents) */
+static const int16_t SYN_START[NPRESET][NSP] = {
+    /* PAD   */ {600, 1800, 50, 1, 800, 80, 0, 0},
+    /* GLASS */ {8, 1400, 50, 6, 600, 35, 0, 0},
+    /* REED  */ {40, 250, 50, 1, 200, 85, 0, 0},
+    /* BOW   */ {350, 700, 50, 1, 400, 90, 5, 0},
+    /* AIR   */ {500, 1500, 50, 1, 600, 70, 35, 0},
+    /* BELL  */ {2, 2500, 50, 5, 2500, 0, 0, 0},
+    /* DUST  */ {3, 400, 50, 7, 250, 15, 20, 0},
+    /* SUB   */ {15, 350, 50, 0, 400, 80, 0, 0},
+};
+static int16_t synp[NPRESET][NSP];  /* the presets as edited */
+static uint8_t cur_preset;          /* the one ALGORITHM chose (the SYNTH pages edit it) */
+
+static int16_t time_turn(int32_t v, int32_t steps, const pdef_t *d)   /* ms values: finer when short */
+{
+    int32_t st = v < 50 ? 1 : v < 200 ? 5 : v < 1000 ? 20 : 100;
+    return clamp16(v + steps * st, d->lo, d->hi);
+}
 
 /* the playhead's pages; SPEED is a magnitude in hundredths (DIRECTION gives the way), snapped by SCL */
 static const pdef_t HEAD_DEF[NHP] = {
-    {"SPEED", 25, 200, 100, 1, F_SPEED, 0},   {"DIRECTION", 0, 2, 0, 1, F_OPT, DIR_OPT},
+    {"SPEED", 25, 800, 100, 1, F_SPEED, 0},   {"DIRECTION", 0, 2, 0, 1, F_OPT, DIR_OPT},
     {"LEVEL", 0, 100, 70, 1, F_PCT, 0},       {"PAN", -50, 50, 0, 1, F_PAN, 0},
     {"SIZE", 20, 800, 200, 10, F_MS, 0},      {"SPRAY", 0, 100, 10, 1, F_PCT, 0},
     {"SHAPE", 0, 100, 70, 1, F_PCT, 0},       {"DENSITY", 1, 4, 2, 1, F_NUM, 0},
@@ -61,10 +93,9 @@ static int16_t tape[4];
 static int16_t glob[4];
 
 /* speed snapping (hundredths): the steps of each SCL mode; FREE moves by 1 */
-static const int16_t SNAP_OCT[] = {25, 50, 100, 200};
-static const int16_t SNAP_FIFTH[] = {25, 38, 50, 75, 100, 150, 200};
+static const int16_t SNAP_OCT[] = {25, 50, 100, 200, 400, 800};
+static const int16_t SNAP_FIFTH[] = {25, 38, 50, 75, 100, 150, 200, 300, 400, 600, 800};
 
-static int16_t clamp16(int32_t v, int32_t lo, int32_t hi) { return (int16_t)(v < lo ? lo : v > hi ? hi : v); }
 
 static const int16_t *snap_list(uint32_t mode, uint32_t *n)
 {
@@ -84,7 +115,7 @@ static int16_t snap_speed(int32_t v, uint32_t mode)         /* the nearest step 
 {
     uint32_t n, i, best = 0;
     const int16_t *l = snap_list(mode, &n);
-    v = clamp16(v, 25, 200);
+    v = clamp16(v, 25, 800);
     if (!l)
         return (int16_t)v;
     for (i = 1; i < n; i++)
@@ -98,8 +129,8 @@ static int16_t speed_turn(int32_t v, int32_t steps, uint32_t mode)   /* SPEED tu
     uint32_t n, i;
     int32_t at = 0;
     const int16_t *l = snap_list(mode, &n);
-    if (!l)
-        return clamp16(v + steps, 25, 200);
+    if (!l)                                                   /* FREE: finer near 1x, quicker high up */
+        return clamp16(v + steps * (v < 200 ? 1 : v < 400 ? 2 : 5), 25, 800);
     v = snap_speed(v, mode);
     for (i = 0; i < n; i++)
         if (l[i] == v)
@@ -119,6 +150,9 @@ static void data_defaults(void)
     }
     head[H_P2][HP_SIZE] = 400;
     head[H_P3][HP_SIZE] = 120;
+    for (h = 0; h < NPRESET; h++)
+        for (i = 0; i < NSP; i++)
+            synp[h][i] = SYN_START[h][i];
     for (i = 0; i < 4u; i++) {
         recp[i] = REC_DEF[i].def;
         tape[i] = TAPE_DEF[i].def;
@@ -129,6 +163,8 @@ static void data_defaults(void)
 /* page pg's knob k for head h: its definition and its value (FEEDBACK on the record head's page is TAPE's) */
 static const pdef_t *pdef(uint32_t h, uint32_t pg, uint32_t k)
 {
+    if (pg == PG_SYN1 || pg == PG_SYN2)
+        return &SYN_DEF[(pg - PG_SYN1) * 4u + k];
     if (pg == PG_TAPE)
         return &TAPE_DEF[k];
     if (pg == PG_GLOBAL)
@@ -140,6 +176,8 @@ static const pdef_t *pdef(uint32_t h, uint32_t pg, uint32_t k)
 
 static int16_t *pval(uint32_t h, uint32_t pg, uint32_t k)
 {
+    if (pg == PG_SYN1 || pg == PG_SYN2)
+        return &synp[cur_preset][(pg - PG_SYN1) * 4u + k];
     if (pg == PG_TAPE)
         return &tape[k];
     if (pg == PG_GLOBAL)

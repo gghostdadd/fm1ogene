@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 M-Vave-OP1 contributors, GHOSTDAD */
 /* FM1ogene's sound (audio ISR), milestone 1b (docs/SPEC.md):
- *  - the synth: 4 voices of two-operator FM (a sine modulating a sine) with an amplitude and an index envelope and a
- *    little filtered noise; 8 presets (ALGORITHM). Keys and MIDI notes play it, the oldest voice is stolen; HOLD
+ *  - the synth: 4 voices of two-operator FM (a sine modulating one or two detuned sines) with an amplitude and an
+ *    index envelope and filtered noise; 8 presets (ALGORITHM), each editable on the SYNTH pages (synth_apply). Keys and MIDI notes play it, the oldest voice is stolen; HOLD
  *    latches released notes until HOLD goes off.
  *  - the tape: one loop of mono audio in the pool. HI 16-bit at FS/2 (~7 s), MID 8-bit mu-law at FS/2 (~14 s), LO
  *    mu-law at FS/4 (~28 s); LENGTH shortens the loop. The record head writes synth x INPUT + old x FEEDBACK while
@@ -24,33 +24,51 @@
 #define BLK_PER_S 1378u          /* blocks per 1000 s: FS / CTL = 1378.1 a second */
 
 /* -------------------------------------------------------------- presets --- */
-/* times in ms as per-block steps and coefficients (constants: no divide at run time) */
-#define BLKS(ms) ((ms) * BLK_PER_S / 1000u + 1u)
-#define ATT(ms) ((int32_t)(FULL / BLKS(ms)))                       /* linear rise a block */
-#define COEF(ms) ((int32_t)(65536u - 65536u / BLKS(ms)))          /* exp(-1/T) ~ 1 - 1/T, Q16 */
-#define FADE(ms) COEF((ms) / 5u)                                    /* ~ -43 dB after ms (5 time constants) */
-#define LVL(pc) ((int32_t)((pc) * (FULL / 100)))
-#define K(x100) ((int32_t)(x100) * 211)                           /* FM index (x100, radians) as the phase scale */
-#define RATIO(x100) ((uint32_t)(x100) * 256u / 100u)               /* modulator / carrier, Q8 */
-#define NOISE(pc) ((int32_t)(pc) * 327)
-
+/* the ISR's form of a preset (per-block steps and coefficients), made in the main loop from the SYNTH pages' values
+ * (data.c synp) by synth_apply: no divide at audio time */
 typedef struct {
-    uint32_t ratio;              /* Q8 */
-    int32_t att, dec, sus, rel;  /* ATT, FADE, LVL, FADE */
-    int32_t k0, k1, kc;          /* the index: starts at k0, glides to k1 (COEF) */
+    uint32_t ratio;              /* modulator / carrier, Q8 */
+    int32_t att, dec, sus, rel;  /* linear rise a block (Q24); decay and release coefficients (Q16); sustain (Q24) */
+    int32_t k0, k1, kc;          /* the FM index: starts at k0, glides to k1 (kc, Q16) */
     int32_t noise;               /* Q15 */
+    uint32_t dt;                 /* DETUNE: the second carrier's extra increment, Q16 of the first (0: none) */
 } preset_t;
 
-static const preset_t PRESET[NPRESET] = {
-    /* PAD   */ {RATIO(100), ATT(600), FADE(800), LVL(80), FADE(1800), K(90), K(40), COEF(1200), 0},
-    /* GLASS */ {RATIO(400), ATT(8), FADE(600), LVL(35), FADE(1400), K(160), K(25), COEF(300), 0},
-    /* REED  */ {RATIO(100), ATT(40), FADE(200), LVL(85), FADE(250), K(220), K(180), COEF(200), 0},
-    /* BOW   */ {RATIO(100), ATT(350), FADE(400), LVL(90), FADE(700), K(60), K(140), COEF(500), NOISE(5)},
-    /* AIR   */ {RATIO(100), ATT(500), FADE(600), LVL(70), FADE(1500), K(30), K(15), COEF(800), NOISE(35)},
-    /* BELL  */ {RATIO(350), ATT(2), FADE(2500), LVL(0), FADE(2500), K(250), K(10), COEF(900), 0},
-    /* DUST  */ {RATIO(540), ATT(3), FADE(250), LVL(15), FADE(400), K(120), K(30), COEF(150), NOISE(20)},
-    /* SUB   */ {RATIO(50), ATT(15), FADE(400), LVL(80), FADE(350), K(70), K(30), COEF(300), 0},
+/* each preset's FM shape at BRIGHT 50: the index's start and end (x100, radians) and its glide (ms) */
+static const uint16_t SHAPE[NPRESET][3] = {
+    {90, 40, 1200}, {160, 25, 300}, {220, 180, 200}, {60, 140, 500},
+    {30, 15, 800},  {250, 10, 900}, {120, 30, 150},  {70, 30, 300},
 };
+
+static preset_t pre[NPRESET];
+
+static uint32_t blks(uint32_t ms) { return ms * BLK_PER_S / 1000u + 1u; }
+static int32_t coef(uint32_t ms) { return (int32_t)(65536u - 65536u / blks(ms)); }   /* exp(-1/T) ~ 1 - 1/T */
+
+static void synth_apply(uint32_t p)    /* main loop: preset p's values -> the ISR's form */
+{
+    const int16_t *v = synp[p];
+    preset_t t;
+    int32_t k0 = (int32_t)SHAPE[p][0] * 211 * v[SP_BRIGHT] / 50, k1 = (int32_t)SHAPE[p][1] * 211 * v[SP_BRIGHT] / 50;
+    t.ratio = COLOUR_X100[v[SP_COLOUR]] * 256u / 100u;
+    t.att = FULL / (int32_t)blks((uint32_t)v[SP_ATTACK]);
+    t.dec = coef((uint32_t)v[SP_DECAY] / 5u);                  /* ~ -43 dB after the time (5 time constants) */
+    t.sus = v[SP_SUSTAIN] * (FULL / 100);
+    t.rel = coef((uint32_t)v[SP_RELEASE] / 5u);
+    t.k0 = k0 > 65535 ? 65535 : k0;                            /* (m x k must stay inside 2^31) */
+    t.k1 = k1 > 65535 ? 65535 : k1;
+    t.kc = coef(SHAPE[p][2]);
+    t.noise = v[SP_NOISE] * 327;
+    t.dt = (uint32_t)v[SP_DETUNE] * 38u;                       /* cents: 2^(c / 1200) - 1 ~ c x 0.000578 */
+    pre[p] = t;                                                /* (one copy: a block sees old or new) */
+}
+
+static void synth_apply_all(void)
+{
+    uint32_t p;
+    for (p = 0; p < NPRESET; p++)
+        synth_apply(p);
+}
 
 /* phase increments of C4 .. B4 (2^32 f / FS); other octaves shift */
 static const uint32_t OCT4_INC[12] = {25480119u, 26995246u, 28600467u, 30301139u, 32102938u, 34011878u,
@@ -59,7 +77,7 @@ static const uint32_t OCT4_INC[12] = {25480119u, 26995246u, 28600467u, 30301139u
 enum { E_OFF, E_ATT, E_DEC, E_REL };
 
 typedef struct {
-    uint32_t cph, cinc, mph, minc;
+    uint32_t cph, cinc, mph, minc, c2ph, c2inc;   /* c2: the detuned second carrier */
     int32_t a, k;                /* amplitude Q24, index */
     uint8_t st, note, key, down; /* key: the note key that plays it (0xFF: MIDI); down: still held */
     uint32_t age;
@@ -199,6 +217,7 @@ static void snd_init(void)
 {
     uint32_t h;
     sin_init();
+    synth_apply_all();
     for (h = 0; h < 3u; h++)
         eng.way[h] = 1;
     eng.noise = 22222u;
@@ -207,7 +226,7 @@ static void snd_init(void)
 /* -------------------------------------------------------------- the ISR --- */
 static __attribute__((noinline)) void note_on(uint32_t note, uint32_t key)
 {
-    const preset_t *p = &PRESET[eng.preset];
+    const preset_t *p = &pre[eng.preset];
     voice_t *v = &eng.v[0];
     uint32_t i, oct = note / 12u, inc;
     for (i = 0; i < NV; i++) {                       /* a free voice, else the oldest */
@@ -222,8 +241,10 @@ static __attribute__((noinline)) void note_on(uint32_t note, uint32_t key)
     inc = oct >= 5u ? inc << (oct - 5u) : inc >> (5u - oct);
     v->cinc = inc;
     v->minc = (uint32_t)((uint64_t)inc * p->ratio >> 8);
+    v->c2inc = inc + (uint32_t)((uint64_t)inc * p->dt >> 16);
     if (v->st == E_OFF) {                            /* a stolen voice goes on from where it is: no click */
         v->cph = v->mph = 0;
+        v->c2ph = 0x40000000u;                       /* (a quarter turn apart: no doubled attack) */
         v->a = 0;
     }
     v->k = p->k0;
@@ -350,7 +371,7 @@ static void snd_audio(int32_t *out, uint32_t n)
             ;
     }
     eng.preset = snd_preset < NPRESET ? snd_preset : 0u;
-    p = &PRESET[eng.preset];
+    p = &pre[eng.preset];
     while (midi_in_take(&pkt, 0))
         midi_msg(pkt);
     if (keys != eng.keys)
@@ -367,7 +388,7 @@ static void snd_audio(int32_t *out, uint32_t n)
     for (i = 0; i < NV; i++) {
         voice_t *v = &eng.v[i];
         int32_t a0, acc, da, k;
-        uint32_t cph, mph, ns = eng.noise;
+        uint32_t cph, mph, c2ph, ns = eng.noise, dual = p->dt != 0u;
         if (v->st == E_OFF)
             continue;
         a0 = v->a >> 9;
@@ -379,12 +400,19 @@ static void snd_audio(int32_t *out, uint32_t n)
         k = v->k;
         cph = v->cph;
         mph = v->mph;
+        c2ph = v->c2ph;
         for (j = 0; j < n; j++) {
             int32_t m, s;
+            uint32_t pm;
             mph += v->minc;
             m = SIN[mph >> (32u - SIN_BITS)];
+            pm = (uint32_t)(m * k);
             cph += v->cinc;
-            s = SIN[(cph + (uint32_t)(m * k)) >> (32u - SIN_BITS)];
+            s = SIN[(cph + pm) >> (32u - SIN_BITS)];
+            if (dual) {                              /* DETUNE: a quieter second carrier, a shimmer (3/4 + 1/4) */
+                c2ph += v->c2inc;
+                s = (3 * s + SIN[(c2ph + pm) >> (32u - SIN_BITS)]) >> 2;
+            }
             if (p->noise) {
                 ns = ns * 1664525u + 1013904223u;
                 eng.nlp += ((int32_t)(ns >> 16) - 32768 - eng.nlp) >> 2;
@@ -396,6 +424,7 @@ static void snd_audio(int32_t *out, uint32_t n)
         eng.noise = ns;
         v->cph = cph;
         v->mph = mph;
+        v->c2ph = c2ph;
     }
 
     /* the tape and the playheads */

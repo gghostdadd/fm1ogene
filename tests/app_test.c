@@ -87,6 +87,7 @@ static void select_head(uint32_t h)
 static void reset_ui(void)
 {
     data_defaults();
+    synth_apply_all();
     memset(&ui, 0, sizeof ui);
     ui_init();
     snd_oct = 0;
@@ -99,8 +100,8 @@ static void reset_ui(void)
 
 static void screens(void)
 {
-    static const uint32_t PAGE_BTN[NPG] = {B_EDIT, B_ENV, B_LFO, B_FX, B_GLO};
-    static const char *const SHOT[NPG] = {"playhead", "grains", "drift", "tape", "global"};
+    static const uint32_t PAGE_BTN[NPG] = {B_EDIT, B_ENV, B_LFO, B_FX, B_GLO, B_SEQ, B_SEQ};
+    static const char *const SHOT[NPG] = {"playhead", "grains", "drift", "tape", "global", "synth1", "synth2"};
     uint32_t h, p, k;
     char t[96];
     host_boot();
@@ -157,13 +158,13 @@ static void screens(void)
             }
         }
     }
-    check("every page: its button lit, the others dark",
-          host_led[panel.btn[B_GLO]] && !host_led[panel.btn[B_EDIT]] && !host_led[panel.btn[B_FX]]);
+    check("every page: its button lit, the others dark (ending on SYNTH 2: SEQ)",
+          host_led[panel.btn[B_SEQ]] && !host_led[panel.btn[B_GLO]] && !host_led[panel.btn[B_EDIT]]);
     {
         uint32_t b2, all = 1;
         for (b2 = 0; b2 < NB; b2++)
             all &= host_glow[panel.btn[b2]];
-        check("every button glows (its label readable), the active one lit too", all && host_led[panel.btn[B_GLO]]);
+        check("every button glows (its label readable), the active one lit too", all && host_led[panel.btn[B_SEQ]]);
         all = 1;
         for (b2 = 14; b2 < 41u; b2++)
             all &= !host_glow[b2];
@@ -202,9 +203,11 @@ static void controls(void)
     press(B_EDIT);
     detents(EN_K1, 1, 1);
     check("SPEED (snap OCT): 1.00x -> 2.00x", head[0][HP_SPEED] == 200);
+    detents(EN_K1, 1, 2);
+    check("SPEED (snap OCT): on up to 8.00x", head[0][HP_SPEED] == 800);
     detents(EN_K1, 1, 1);
-    check("SPEED: no further than 2.00x", head[0][HP_SPEED] == 200);
-    detents(EN_K1, -1, 4);
+    check("SPEED: no further than 8.00x", head[0][HP_SPEED] == 800);
+    detents(EN_K1, -1, 6);
     check("SPEED down: 0.25x, the slowest", head[0][HP_SPEED] == 25);
     press(B_SCL);
     check("SCL: fifths, said on the hint line", ui.snap == SN_FIFTH && str_eq(hint_text(), "SNAP 5TH"));
@@ -349,7 +352,7 @@ static void render(uint32_t frames_n)                   /* into buf (at most BUF
         check("render: fits buf", 0);
         frames_n = BUF_SECS * SEC;
     }
-    host_render(buf, frames_n / CTL * CTL);
+    host_render(buf, (frames_n + CTL - 1u) / CTL * CTL);    /* up to whole blocks: every frame asked for is new */
 }
 
 static void snd_reset(uint32_t preset)                  /* silence, an empty MID tape, dry only at full level */
@@ -361,6 +364,7 @@ static void snd_reset(uint32_t preset)                  /* silence, an empty MID
     while (host_midi_out(&pkt))
         ;
     data_defaults();
+    synth_apply_all();
     glob[GP_VOLUME] = 100;
     glob[GP_DRY] = 100;
     snd_play = snd_rec = snd_hold = 0;
@@ -563,6 +567,10 @@ static void tape_tests(void)
     head[0][HP_SPEED] = 200;
     render(SEC / 8u);
     check("SPEED 2.00x: an octave up (880 Hz +-1 %)", fabs(pitch(buf, SEC / 8u) - 880.0) < 8.8);
+    head[0][HP_SPEED] = 800;
+    play_from(0);
+    render(SEC / 16u);
+    check("SPEED 8.00x: three octaves up (3520 Hz +-1 %)", fabs(pitch(buf, SEC / 16u) - 3520.0) < 35.2);
     head[0][HP_SPEED] = 50;
     play_from(0);
     render(SEC / 4u);
@@ -706,6 +714,81 @@ static void three_heads(void)
     snd_play = 0;
 }
 
+static void synth_pages(void)                          /* SEQ: the SYNTH pages edit the ALGORITHM preset */
+{
+    int32_t att0;
+    reset_ui();
+    press(B_SEQ);
+    check("SEQ: SYNTH page 1 (ATTACK RELEASE BRIGHT COLOUR), SEQ lit",
+          ui.page == PG_SYN1 && host_led[panel.btn[B_SEQ]] && pdef(0, ui.page, 3) == &SYN_DEF[SP_COLOUR]);
+    host_png("build/shots/synth1_pad.png");
+    press(B_SEQ);
+    check("SEQ again: page 2 (DECAY SUSTAIN NOISE DETUNE)", ui.page == PG_SYN2 && pdef(0, ui.page, 3) == &SYN_DEF[SP_DETUNE]);
+    press(B_SEQ);
+    check("SEQ a third time: back to page 1", ui.page == PG_SYN1);
+    att0 = pre[0].att;
+    detents(EN_K1, 1, 3);
+    check("ATTACK turned: PAD's 600 ms -> 660 ms, the sound follows at once",
+          synp[0][SP_ATTACK] == 660 && pre[0].att < att0);
+    detents(EN_K1, -1, 200);
+    check("ATTACK: 1 ms at least", synp[0][SP_ATTACK] == 1);
+    detents(EN_K2, 1, 200);
+    check("RELEASE: 8 s at most, shown in seconds", synp[0][SP_RELEASE] == 8000);
+    lint("SYNTH 1 at 8.0S");
+    detents(EN_ALGO, 1, 1);
+    check("ALGORITHM: the page now edits GLASS, PAD keeps its edits",
+          cur_preset == 1u && synp[1][SP_ATTACK] == 8 && synp[0][SP_ATTACK] == 1);
+    detents(EN_ALGO, 1, 5);
+    press(B_ARP);                                       /* the widest header: SYNTH DUST with HOLD */
+    lint("SYNTH DUST header with HOLD");
+    host_png("build/shots/synth1_dust_hold.png");
+    reset_ui();
+}
+
+static void synth_sound(void)                          /* what the SYNTH values do to the sound */
+{
+    uint32_t i;
+    int32_t lo = 1 << 30, hi = 0, w;
+    snd_reset(2);                                       /* REED: a steady sustain */
+    synp[2][SP_BRIGHT] = 0;
+    synth_apply(2);
+    check("BRIGHT 0: no FM at all (a plain sine)", pre[2].k0 == 0 && pre[2].k1 == 0);
+    fm1_in.notes = 1u << 7;
+    render(SEC);
+    check("BRIGHT 0: C4 at 261.6 Hz (+-1 %)", fabs(pitch(buf + SEC / 2u, SEC / 2u) - 261.63) < 2.62);
+    fm1_in.notes = 0;
+    synp[2][SP_DETUNE] = 50;                            /* half a semitone: a beat of ~7.6 Hz on C4 */
+    synth_apply(2);
+    render(4u * SEC);
+    fm1_in.notes = 1u << 7;
+    render(2u * SEC);
+    for (i = 0; i < 20u; i++) {                         /* the level in 10 ms windows over 0.2 s */
+        w = peak(buf + 2u * (SEC + i * 441u), 441);
+        lo = w < lo ? w : lo;
+        hi = w > hi ? w : hi;
+    }
+    check("DETUNE 50: a second carrier shimmers (the level swings, never to nothing)", lo < hi * 4 / 5 && lo > hi / 3);
+    fm1_in.notes = 0;
+    synp[2][SP_DETUNE] = 0;
+    synp[2][SP_RELEASE] = 10;
+    synth_apply(2);
+    render(4u * SEC);
+    fm1_in.notes = 1u << 7;
+    render(SEC);
+    fm1_in.notes = 0;
+    render(SEC / 10u);
+    check("RELEASE 10 ms: silent 0.1 s after the key", peak(buf + SEC / 20u, SEC / 20u) == 0 && voices_on() == 0u);
+    synp[2][SP_ATTACK] = 4000;
+    synth_apply(2);
+    fm1_in.notes = 1u << 7;
+    render(SEC / 10u);
+    check("ATTACK 4 s: barely there after 0.1 s", peak(buf, SEC / 10u) < 600);
+    fm1_in.notes = 0;
+    render(SEC);
+    data_defaults();
+    synth_apply_all();
+}
+
 static void tape_screen(void)                           /* the strip shows what was recorded */
 {
     reset_ui();
@@ -736,6 +819,8 @@ int main(void)
     synth();
     tape_tests();
     three_heads();
+    synth_pages();
+    synth_sound();
     tape_screen();
     puts(failed ? "APP TEST FAILED" : "app test passed");
     return failed ? 1 : 0;

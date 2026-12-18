@@ -140,6 +140,16 @@ static void fmt_value(char *b, const pdef_t *d, int32_t v)
     case F_ACT:
         str_cpy(b, "TURN", 16);
         break;
+    case F_TIME:                                 /* 850MS, 1.5S */
+        if (v < 1000)
+            num(b, v), cat(b, "MS", 16);
+        else {
+            num(b, v / 1000);
+            cat(b, ".", 16);
+            num(b + str_len(b), v / 100 % 10);
+            cat(b, "S", 16);
+        }
+        break;
     default:
         num(b, v);
     }
@@ -184,6 +194,8 @@ static uint32_t wave_read(void)                  /* the columns from the engine'
 #define HINT_H 18
 #define BAR_X 8
 
+static int syn_page(void) { return ui.view == V_PAGE && (ui.page == PG_SYN1 || ui.page == PG_SYN2); }
+
 static uint32_t page_shown(void) { return ui.view == V_HOME ? 99u : ui.page; }
 
 static void draw_header(void)
@@ -191,10 +203,13 @@ static void draw_header(void)
     char t[32];
     int32_t x;
     cv_begin(240, HEAD_H, T_BG);
-    cv_rect(4, 5, 8, 8, head_col(ui.sel));
+    cv_rect(4, 5, 8, 8, syn_page() ? T_TEXT : head_col(ui.sel));
     if (ui.view == V_HOME)
         str_cpy(t, "HOME", sizeof t);
-    else {
+    else if (syn_page()) {                      /* SYNTH PAD */
+        str_cpy(t, "SYNTH ", sizeof t);
+        cat(t, PRESET_NAME[cur_preset], sizeof t);
+    } else {
         str_cpy(t, ui.page == PG_HEAD && ui.sel == H_REC ? "RECORD" : PAGE_NAME[ui.page], sizeof t);
         if (ui.page < PG_TAPE && !(ui.page == PG_HEAD && ui.sel == H_REC)) {
             cat(t, " ", sizeof t);
@@ -335,6 +350,8 @@ static const char *hint_text(void)
     static char b[40];
     if (flash_on())
         return ui.flash;
+    if (syn_page())
+        return ui.page == PG_SYN1 ? "SYNTH 1 OF 2   SEQ: MORE" : "SYNTH 2 OF 2   SEQ: BACK";
     if (ui.view == V_HOME) {                     /* the loop's length and the audio load */
         str_cpy(b, "TAPE ", sizeof b);
         num(b + 5, (int32_t)(tape_ms() / 1000u));
@@ -370,7 +387,7 @@ static void draw_hint(void)
 /* the signatures: every value a region shows */
 static uint32_t head_sig(void)
 {
-    uint32_t h = fnv(2166136261u, ui.sel);
+    uint32_t h = fnv(fnv(2166136261u, ui.sel), cur_preset);
     h = fnv(fnv(fnv(h, page_shown()), ui.snap), ui.rec | ui.play << 1 | ui.hold << 2);
     return h;
 }
@@ -387,7 +404,7 @@ static uint32_t tape_sig(void)
 
 static uint32_t row_sig(uint32_t r)
 {
-    uint32_t h = fnv(fnv(2166136261u, page_shown()), ui.sel), k;
+    uint32_t h = fnv(fnv(fnv(2166136261u, page_shown()), ui.sel), cur_preset), k;
     if (ui.view == V_HOME) {
         for (k = 0; k < 2u; k++) {
             uint32_t hd = 2u * r + k;
@@ -471,7 +488,7 @@ static void btn_down(uint32_t b)
         snd_hold = ui.hold;
         flash(ui.hold ? "HOLD ON" : "HOLD OFF");
         break;
-    case B_SEQ: flash("SEQ: SOON"); break;
+    case B_SEQ: go_page(syn_page() && ui.page == PG_SYN1 ? PG_SYN2 : PG_SYN1); break;   /* SYNTH 1, 2, 1 .. */
     case B_SAVE: flash("SAVE: SOON (MILESTONE 6)"); break;
     case B_OCTDN:
     case B_OCTUP:
@@ -508,8 +525,12 @@ static void knob_turn(uint32_t k, int32_t s)
     }
     if (d->fmt == F_SPEED)
         *v = speed_turn(*v, s, ui.snap);
+    else if (d->fmt == F_TIME)
+        *v = time_turn(*v, s, d);
     else
         *v = clamp16(*v + s * d->step, d->lo, d->hi);
+    if (syn_page())
+        synth_apply(cur_preset);                 /* heard from the next block */
     if (ui.page == PG_GLOBAL && k == GP_TAPE && *v != ui.tape_q) {
         char t[28];
         ui.tape_q = (uint8_t)*v;
@@ -541,6 +562,7 @@ static void encoders(void)
             int32_t n = ((int32_t)ui.preset + (s > 0 ? 1 : -1)) % (int32_t)NPRESET;
             ui.preset = (uint8_t)(n < 0 ? n + (int32_t)NPRESET : n);
             snd_preset = ui.preset;
+            cur_preset = ui.preset;
             str_cpy(t, "PRESET ", sizeof t);
             cat(t, PRESET_NAME[ui.preset], sizeof t);
             flash(t);
@@ -570,7 +592,7 @@ static void master_pot(void)                     /* the MASTER pot sets VOLUME o
 
 static void leds(void)
 {
-    static const uint8_t PAGE_BTN[NPG] = {B_EDIT, B_ENV, B_LFO, B_FX, B_GLO};
+    static const uint8_t PAGE_BTN[NPG] = {B_EDIT, B_ENV, B_LFO, B_FX, B_GLO, B_SEQ, B_SEQ};
     uint32_t b, i;
     for (b = 0; b < NB; b++) {
         int on = 0;
@@ -594,6 +616,7 @@ static void ui_init(void)
     tape_mode(ui.tape_q, (uint32_t)recp[RP_LENGTH]);
     snd_play = snd_rec = snd_hold = 0;
     snd_preset = 0;
+    cur_preset = 0;
     snd_oct = 0;
     flash(APP_NAME " " APP_VERSION);
 }
