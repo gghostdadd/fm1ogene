@@ -1,0 +1,117 @@
+# FM1ogene
+
+A tape-loop soundscape instrument for the M-VAVE FM-1. A soft polyphonic synth plays from the keys onto a loop of
+"tape" in memory; three playheads read that tape back at their own speeds and directions, in soft-edged grains, so
+whatever goes in comes back as a slowly moving texture. The reference points are the Make Noise Phonogene and
+Morphagene, the Expedition Electronics 60-second delay and the Autochroma granulizer (three grain streams over a
+rolling buffer). The defaults aim at pleasing results most of the time: speeds snap to musical ratios, grains fade in
+and out, and the drift moves slowly.
+
+The FM-1 has no audio input: the synth is the only source.
+
+## Controls
+
+| Control | What it does |
+| --- | --- |
+| 27 keys | play the synth (4 voices, oldest note stolen); what they play is recorded onto the tape while REC is on |
+| OCT− / OCT+ | the keys' octave (−2 .. +2); both held 5 s is the platform's recovery gesture |
+| SELECT | which head the pages edit: playhead 1, 2, 3 (red, yellow, blue) or the record head |
+| ALGORITHM | the synth's sound preset (8: PAD, GLASS, REED, BOW, AIR, BELL, DUST, SUB) |
+| PRESETS | scene 1–8: turning selects and loads a scene |
+| KNOB 1–4 | the four values of the page on screen |
+| EDIT | page PLAYHEAD: SPEED, DIRECTION, LEVEL, PAN (of the selected playhead) |
+| ENV | page GRAINS: SIZE, SPRAY, SHAPE, DENSITY (of the selected playhead) |
+| LFO | page DRIFT: RATE, DEPTH, TARGET, WANDER (of the selected playhead) |
+| FX | page TAPE: FEEDBACK, SATURATE, WOW, TONE (shared) |
+| SCL | speed snapping, cycles OCTAVES → FIFTHS → FREE (shown in the header) |
+| GLO | page GLOBAL: TAPE (quality), VOLUME, DRY, MIDI CH |
+| HOME | the overview: the tape strip and all heads |
+| REC | recording on / off. Off freezes the tape (the playheads keep reading) |
+| PLAY | the playheads run / stop (stopped: silent, the tape is kept) |
+| ARP | HOLD: the held notes latch and keep sounding (a drone for the tape) until ARP again |
+| SEQ | SOON (spare in v1) |
+| SAVE | saves the current state into the selected scene |
+| MASTER pot | output level |
+
+With the record head selected, EDIT shows its page instead: INPUT (synth level onto the tape), FEEDBACK, LENGTH
+(the loop's length, up to the tape), CLEAR (turn right to erase the tape).
+
+## Screens
+
+Dark, simple and text-first, in the style of the BB Sonic Suite tape deck: a near-black warm background (#0c0a02),
+cream text in a monospace face, panels framed with thin single and double rules (drawn as lines), letter-spaced
+titles, levels as ░ bars. Colour is used only for the heads: playhead 1 red, 2 yellow, 3 blue, the record head cream.
+
+- **Header (0–22):** the page title letter-spaced (P L A Y H E A D 1, T A P E, ...), the selected head's colour
+  block, the snapping mode (OCT / 5TH / FREE), ● when recording, ► when playing.
+- **Tape strip (24–84):** the loop as a row of ░ bars (the recorded level along it), the record head as a cream
+  line, each playhead as a coloured marker with a faint span showing its grain size; frozen tape is drawn dimmer.
+- **Page (86–222):** four boxed values in a 2 × 2 grid (label, value, a ░ bar), in the selected head's colour.
+- **Hint line (224–240):** what the controls do now, or a message (SAVED, SCENE 3, TAPE CLEARED).
+- **HOME:** the tape strip larger, and one line per head: speed, direction, level as a bar.
+
+The platform's start-up and recovery screens stay as they are.
+
+## Sound
+
+- **Synth:** 4 voices, a soft subtractive voice (triangle / saw blend, one-pole low-pass, slow attack and release),
+  8 presets chosen with ALGORITHM. v1 has no synth page: the presets cover it.
+- **Tape:** mono, a circular buffer in the pool (~300 KB). Quality (GLOBAL TAPE), changing it clears the tape:
+
+  | Setting | Format | Length |
+  | --- | --- | --- |
+  | HI | 16-bit, 22.05 kHz | ~7 s |
+  | MID | 8-bit µ-law, 22.05 kHz | ~14 s |
+  | LO | 8-bit µ-law, 11.025 kHz | ~28 s |
+
+  ADPCM would be longer but cannot be read backwards or from any point cheaply, so it is left out.
+- **Record head:** writes input × INPUT + old tape × FEEDBACK (sound-on-sound); REC off writes nothing.
+- **Playheads (3):** each reads the tape in grains: SPEED −2 .. +2 (snapped per SCL: octaves ±1/2 ×, ±2 ×; fifths
+  add ×1.5 and ×0.75; FREE is continuous), DIRECTION FWD / REV / PING-PONG, LEVEL, PAN; grains SIZE 20–800 ms,
+  SPRAY (random offset around the head), SHAPE (soft Hann .. near-square), DENSITY (overlapping grains, 1–4);
+  DRIFT: an LFO with RATE, DEPTH, TARGET (speed, position, level, pan) and WANDER (smooth randomness). Reading
+  interpolates (linear in v1).
+- **Tape colour (FX):** SATURATE (soft clip on writing), WOW (slow pitch wobble of all heads), TONE (tilt filter on
+  the playheads' sum).
+- **Output:** the playheads' sum, panned, plus the synth itself at DRY; VOLUME and the MASTER pot.
+
+## Timing
+
+No sequencer and no tempo in v1. HOLD (ARP) latches notes for a drone. Everything else moves in real time.
+
+## What is stored
+
+- Settings (one record): the selected scene, snapping mode, GLOBAL page, octave.
+- 8 scenes (one record each): the synth preset, all three playheads (playhead, grain, drift values), the record head
+  and the TAPE page.
+- The tape audio is not stored.
+
+## MIDI
+
+- In (USB and TRS): notes play the synth (channel from MIDI CH, or omni); CC 20–23 = KNOB 1–4 on the page shown;
+  CC 24–26 = playhead 1–3 LEVEL; CC 64 = HOLD.
+- Out: none in v1.
+
+## Open questions
+
+- The monospace face: an OFL font (IBM Plex Mono or JetBrains Mono) through `tools/gen_aa_font.py --face`; the
+  box-drawing characters drawn as lines rather than glyphs.
+- How many grains three playheads can afford at once: measured on the unit in milestone 2.
+- Whether the playheads should also feed back into the tape (Morphagene-style layering), as a later option.
+
+## Out of scope for v1
+
+Audio input, saving the tape audio, a sequencer or arpeggiator, MIDI clock, MIDI out, a synth edit page.
+
+## Milestones
+
+Each milestone is installed and checked on the real FM-1 before the next starts.
+
+0. **Screen check:** the kit's start app on the unit (the screen, keys and sound work with m-bootloader 3.1).
+1. **Skeleton:** every page and control showing its values (SOON where not built), the synth on the keys, the tape
+   recording, playhead 1 at normal speed. Measure the CPU load on the unit.
+2. **Three playheads:** speed, direction, level, pan, the snapping modes.
+3. **Grains:** size, spray, shape, density.
+4. **Tape:** feedback, record head page, saturate, wow, tone, the three quality settings.
+5. **Drift:** the LFOs.
+6. **Scenes and MIDI:** saving, PRESETS, CCs, HOLD over MIDI; the HOME screen finished.

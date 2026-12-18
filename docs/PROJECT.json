@@ -1,0 +1,16 @@
+{
+  "name": "FM1OGENE",
+  "title": "FM1ogene",
+  "description": "A tape-loop soundscape instrument: a soft synth plays onto a loop of tape that three playheads read back in grains.",
+  "kind": "other",
+  "version": "0.1",
+  "authors": "GHOSTDAD",
+  "year": 2026,
+  "app_id": "0xA495F34E",
+  "features": {
+    "trs_midi": true,
+    "ci": false,
+    "graphify": false
+  },
+  "made": "2026-12-17"
+}

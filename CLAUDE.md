@@ -1,15 +1,15 @@
-# A new FM-1 firmware: not set up yet
+# FM1ogene
 
-This repository is the FM-1 Firmware Kit before its setup (the kit is in `template/`). **The interview comes first.**
+A tape-loop soundscape instrument: a soft synth plays onto a loop of tape that three playheads read back in grains.
 
-- Load the `fm1-new-project` skill (`.claude/skills/fm1-new-project/SKILL.md`) and start its interview with the user
-  in your first answer, whatever they asked; if they asked for something else, say that the interview comes first
-  and why (the repository is made from it), then start it.
-- Until `python3 setup/new_project.py` has made the repository, only `docs/SPEC.md` and `setup/project.json` may be
-  written; a hook (`setup/gate.py`) refuses every other file change in the repository. Do not work around it (no
-  shell edits of other files, no moving `template/` by hand).
-- `setup/project.json` gets `"confirmed": true` only after the user has read and confirmed the spec and the answers
-  in this conversation.
+Custom firmware for the M-VAVE FM-1, made from the FM-1 Firmware Kit: Felucca's platform (GPL-3.0-only, via
+M-Vave-OP1) in `firmware/src/`, `hal/` and `loader/`, this firmware in `firmware/app/`. What it does and how it plays:
+`docs/SPEC.md` (keep it current); how the repository was set up: `docs/PROJECT.json`.
 
-Talk to the user in their language; the repository's files are in English. The generator replaces this file with
-the project's own CLAUDE.md.
+- **Any firmware work:** load the `fm1-platform` skill (`.claude/skills/fm1-platform/SKILL.md`) first: it holds the
+  app contract, the budgets, the test loop and the safety rules for installing on a real FM-1.
+- While `firmware/app/` still holds the kit's start app (a name screen, a triangle wave, SAVE keeps the knobs), the
+  repository's setup is not finished: continue the `fm1-new-project` skill at its step 5 (the skeleton from
+  docs/SPEC.md).
+
+Code, comments and docs in the repository are in English; talk to the user in their language.
