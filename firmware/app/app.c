@@ -26,6 +26,7 @@ static void app_init(void)
     data_defaults();
     snd_init();
     ui_init();
+    grains_apply();
     app_redraw = 1;                          /* the first frame draws everything (nothing is drawn here) */
 }
 

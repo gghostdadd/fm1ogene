@@ -100,8 +100,8 @@ static void reset_ui(void)
 
 static void screens(void)
 {
-    static const uint32_t PAGE_BTN[NPG] = {B_EDIT, B_ENV, B_LFO, B_FX, B_GLO, B_SEQ, B_SEQ};
-    static const char *const SHOT[NPG] = {"playhead", "grains", "drift", "tape", "global", "synth1", "synth2"};
+    static const char *const SHOT[NPG] = {"playhead", "grains", "drift", "playhead2", "tape", "global", "synth1",
+                                          "synth2"};
     uint32_t h, p, k;
     char t[96];
     host_boot();
@@ -133,7 +133,8 @@ static void screens(void)
     for (h = 0; h < NHEAD; h++) {                       /* every page of every head, at its widest values */
         select_head(h);
         for (p = 0; p < NPG; p++) {
-            press(PAGE_BTN[p]);
+            go_page(p);                         /* (the buttons' paging is tested in controls) */
+            host_frame();
             for (k = 0; k < 4u; k++) {
                 const pdef_t *d = pdef(h, p, k);
                 int16_t *v = pval(h, p, k);
@@ -200,7 +201,9 @@ static void controls(void)
     detents(EN_SELECT, -1, 1);
     check("SELECT back from 1: REC", ui.sel == H_REC);
     select_head(H_P1);
+    press(B_ENV);
     press(B_EDIT);
+    check("EDIT from another page: PLAYHEAD 1", ui.page == PG_HEAD);
     detents(EN_K1, 1, 1);
     check("SPEED (snap OCT): 1.00x -> 2.00x", head[0][HP_SPEED] == 200);
     detents(EN_K1, 1, 2);
@@ -222,13 +225,26 @@ static void controls(void)
     press(B_SCL);
     check("SCL back to OCT: every speed snapped", ui.snap == SN_OCT && head[0][HP_SPEED] == 50 &&
                                                          head[1][HP_SPEED] == 50 && head[2][HP_SPEED] == 200);
-    detents(EN_K2, 1, 5);
+    press(B_EDIT);
+    ui.flash_until = fm1_ms;
+    frames(1);
+    check("EDIT again: PLAYHEAD 2 (DIRECTION REVERSE JITTER FINE), EDIT lit",
+          ui.page == PG_HEAD2 && host_led[panel.btn[B_EDIT]] && str_eq(hint_text(), "PLAYHEAD 2 OF 2   EDIT: BACK"));
+    detents(EN_K1, 1, 5);
     check("DIRECTION: FWD REV PING, stops at PING", head[0][HP_DIR] == 2);
+    detents(EN_K4, -1, 100);
+    check("FINE: -50 cents at least", head[0][HP_FINE] == -50);
+    press(B_EDIT);
+    check("EDIT a third time: back to PLAYHEAD 1", ui.page == PG_HEAD);
+    detents(EN_K2, -1, 200);
+    check("SCAN: down to 0 (frozen), not snapped by SCL", head[0][HP_SCAN] == 0);
+    detents(EN_K2, 1, 1);
+    check("SCAN: up from 0 by 0.01x", head[0][HP_SCAN] == 1);
     detents(EN_K4, -1, 100);
     check("PAN clamped at L50", head[0][HP_PAN] == -50);
     press(B_ENV);
     detents(EN_K1, 1, 3);
-    check("GRAINS SIZE: 10 ms a detent", head[0][HP_SIZE] == 230);
+    check("GRAINS SIZE: 20 ms a detent at 200 ms (finer when shorter)", head[0][HP_SIZE] == 260);
     select_head(H_REC);
     check("the record head on GRAINS: no values", pdef(ui.sel, ui.page, 0) == 0);
     detents(EN_K1, 1, 1);
@@ -346,8 +362,15 @@ static uint32_t voices_on(void)
     return n;
 }
 
-static void render(uint32_t frames_n)                   /* into buf (at most BUF_SECS) */
+static int tape_like;                                   /* the tape tests: every head's SCAN follows its SPEED */
+
+static void render(uint32_t frames_n)                   /* into buf (at most BUF_SECS); grains_apply as each frame */
 {
+    uint32_t h;
+    if (tape_like)
+        for (h = 0; h < 3u; h++)
+            head[h][HP_SCAN] = head[h][HP_SPEED];
+    grains_apply();
     if (frames_n > BUF_SECS * SEC) {
         check("render: fits buf", 0);
         frames_n = BUF_SECS * SEC;
@@ -371,6 +394,7 @@ static void snd_reset(uint32_t preset)                  /* silence, an empty MID
     snd_oct = 0;
     snd_preset = (uint8_t)preset;
     tape_mode(1, 100);
+    tape_like = 0;
     render(64);
 }
 
@@ -536,14 +560,30 @@ static void record_a4(uint32_t quality)
     render(4u * SEC);
 }
 
+static void smooth_grains(void)                         /* grains that add up to plain tape: Hann halves at 2x overlap,
+                                                         * no spray, no reverse, jitter or fine */
+{
+    uint32_t h;
+    for (h = 0; h < 3u; h++) {
+        head[h][HP_SPRAY] = head[h][HP_REVERSE] = head[h][HP_JITTER] = head[h][HP_FINE] = 0;
+        head[h][HP_SHAPE] = 0;
+        head[h][HP_DENS] = 2;
+    }
+    tape_like = 1;
+}
+
 static void play_from(uint32_t q16_of_rec)              /* playhead 1 alone from where the record head was at q16 */
 {
+    smooth_grains();
+    grains_reset();
     head[1][HP_LEVEL] = head[2][HP_LEVEL] = 0;
     head[0][HP_LEVEL] = 100;
     head[0][HP_PAN] = 0;
     eng.hp[0] = (uint32_t)((uint64_t)eng.len * q16_of_rec >> 16) << 12;
     snd_play = 1;
 }
+
+static uint32_t rp_keep;
 
 static void tape_tests(void)
 {
@@ -578,6 +618,7 @@ static void tape_tests(void)
     head[0][HP_SPEED] = 100;
     head[0][HP_DIR] = 1;
     eng.hp[0] = (rp - 100u) << 12;
+    grains_reset();
     render(SEC / 4u);
     check("REV: backwards, the same pitch", fabs(pitch(buf, SEC / 4u) - 440.0) < 4.4 && eng.hp[0] < ((rp - 100u) << 12));
     head[0][HP_PAN] = -50;
@@ -652,6 +693,8 @@ static void solo(uint32_t h, uint32_t speed, uint32_t dir)   /* playhead h alone
     head[h][HP_SPEED] = (int16_t)speed;
     head[h][HP_DIR] = (int16_t)dir;
     eng.hp[h] = dir == 1u ? (eng.rp - 200u) << 12 : 0u;
+    smooth_grains();
+    grains_reset();
     snd_play = 1;
 }
 
@@ -680,6 +723,7 @@ static void three_heads(void)
     head[1][HP_SPEED] = 200;
     head[1][HP_DIR] = 0;
     eng.hp[1] = 0;
+    grains_reset();
     render(SEC / 8u);
     check("two heads panned apart: 1 left at 440 Hz, 2 right at 880 Hz",
           fabs(pitch(buf, SEC / 8u) - 440.0) < 4.4 && fabs(pitch(buf + 1, SEC / 8u) - 880.0) < 8.8);
@@ -702,6 +746,7 @@ static void three_heads(void)
         head[h][HP_DIR] = 0;
         eng.hp[h] = 0;
     }
+    grains_reset();
     render(SEC / 4u);
     three = peak(buf, SEC / 4u);
     for (i = 0; i < SEC / 4u / CTL * CTL; i++) {         /* the mix follows the tone's sign: no wrap-around */
@@ -712,6 +757,124 @@ static void three_heads(void)
     check("three heads at full level: louder, never past full scale, no wrap-around",
           three > one && three <= 32767 && flips == 0u);
     snd_play = 0;
+}
+
+static uint32_t grains_on(uint32_t h)
+{
+    uint32_t g, n = 0;
+    for (g = 0; g < NGR; g++)
+        n += eng.gr[h][g].len != 0;
+    return n;
+}
+
+static void grain_tests(void)
+{
+    uint32_t i, most, c0, nrev = 0, lo = 0xFFFFFFFFu, hi = 0, centre;
+    int32_t pk;
+    record_a4(1);                                       /* ~1 s of A4 from the tape's start */
+    rp_keep = eng.rp;
+    play_from(0);
+    tape_like = 0;                                      /* from here SCAN and SPEED apart */
+    head[0][HP_SCAN] = 0;
+    eng.hp[0] = (uint32_t)(rp_keep / 2u) << 12;         /* the middle of the recording */
+    grains_reset();
+    centre = eng.hp[0];
+    render(SEC);
+    check("SCAN 0: the head stays put (frozen) ..", eng.hp[0] == centre);
+    render(SEC);
+    check(".. and keeps sounding A4 from that spot (440 Hz +-2 %)",
+          peak(buf, SEC) > 3000 && fabs(pitch(buf, SEC) - 440.0) < 8.8);
+    head[0][HP_SCAN] = 400;
+    render(SEC / 16u);
+    check("SCAN 4.00x, SPEED 1.00x: the head races, the pitch stays (440 Hz +-2 %)",
+          eng.hp[0] > centre + ((uint32_t)(SEC / 16u * 4u / 2u - 200u) << 12) &&
+              fabs(pitch(buf, SEC / 16u) - 440.0) < 8.8);
+    eng.hp[0] = (uint32_t)(rp_keep / 4u) << 12;
+    grains_reset();
+    head[0][HP_SCAN] = 100;
+    head[0][HP_SPEED] = 200;
+    render(SEC / 8u);
+    check("SPEED 2.00x, SCAN 1.00x: an octave up, travelling at tape speed",
+          fabs(pitch(buf, SEC / 8u) - 880.0) < 17.6);
+    head[0][HP_SPEED] = 100;
+
+    for (i = 1; i <= 4u; i++) {                         /* DENSITY: how many grains overlap */
+        char t[80];
+        head[0][HP_DENS] = (int16_t)i;
+        grains_reset();
+        most = 0;
+        for (c0 = 0; c0 < 60u; c0++) {
+            render(256);
+            most = grains_on(0) > most ? grains_on(0) : most;
+        }
+        snprintf(t, sizeof t, "DENSITY %u: %u grains at once", i, i);
+        check(t, most == i);
+    }
+    head[0][HP_DENS] = 2;
+    head[0][HP_SIZE] = 50;
+    grains_apply();
+    check("SIZE 50 ms: 2205 samples a grain", eng.gs[0].len == 2205);
+    head[0][HP_SHAPE] = 100;
+    grains_apply();
+    check("SHAPE 100: near-square (short fades), SHAPE 0: all fade",
+          eng.gs[0].fl < eng.gs[0].len / 50 && (head[0][HP_SHAPE] = 0, grains_apply(), eng.gs[0].fl == eng.gs[0].len / 2));
+    head[0][HP_SIZE] = 200;
+
+    head[0][HP_SPRAY] = 100;                            /* SPRAY: where grains start around the head */
+    grains_apply();
+    centre = (eng.len / 2u) << 12;                      /* (mid-loop: the spray does not wrap round the tape) */
+    for (i = 0; i < 200u; i++) {                        /* (all slots free: the new grain is slot 0) */
+        grains_reset();
+        grain_start(0, centre, 2048u, eng.len << 12);
+        c0 = eng.gr[0][0].pos >> 12;
+        lo = c0 < lo ? c0 : lo;
+        hi = c0 > hi ? c0 : hi;
+    }
+    check("SPRAY 100: grains start up to a second (of tape) around the head, spread wide",
+          hi - lo > 20000u && hi - lo <= 2u * 22050u + 2u && lo + 22051u >= (centre >> 12) && hi <= (centre >> 12) + 22051u);
+    head[0][HP_SPRAY] = 0;
+    head[0][HP_REVERSE] = 50;
+    head[0][HP_JITTER] = 100;
+    head[0][HP_FINE] = 0;
+    grains_apply();
+    lo = 0xFFFFFFFFu;
+    hi = 0;
+    for (i = 0; i < 200u; i++) {
+        grains_reset();
+        grain_start(0, centre, 2048u, eng.len << 12);
+        nrev += eng.gr[0][0].rev;
+        lo = eng.gr[0][0].inc < lo ? eng.gr[0][0].inc : lo;
+        hi = eng.gr[0][0].inc > hi ? eng.gr[0][0].inc : hi;
+    }
+    check("REVERSE 50: about half the grains backwards", nrev > 70u && nrev < 130u);
+    check("JITTER 100: each grain's pitch differs, within +-half", lo < 1300u && hi > 2800u && lo >= 1020u && hi <= 3076u);
+    head[0][HP_REVERSE] = 100;
+    head[0][HP_JITTER] = 0;
+    head[0][HP_FINE] = 50;
+    grains_apply();
+    grains_reset();
+    grain_start(0, centre, 2048u, eng.len << 12);
+    check("REVERSE 100: backwards (on a FWD head)", eng.gr[0][0].rev == 1u);
+    check("FINE +50 cents: the pitch x1.029", eng.gr[0][0].inc > 2100u && eng.gr[0][0].inc < 2112u);
+    head[0][HP_REVERSE] = 0;
+    head[0][HP_FINE] = 0;
+
+    head[0][HP_SPRAY] = 60;                             /* scattered grains, hard-edged: the fades keep it click-free */
+    head[0][HP_SHAPE] = 100;
+    head[0][HP_SIZE] = 30;
+    head[0][HP_DENS] = 4;
+    head[0][HP_SCAN] = 100;
+    eng.hp[0] = 0;
+    grains_reset();
+    render(SEC / 2u);
+    pk = peak(buf, SEC / 2u);
+    check("scattered short square grains: sound, no clicks (largest step under a quarter of the peak)",
+          pk > 2000 && max_step(buf, SEC / 2u) < pk / 4);
+    head[0][HP_LEVEL] = 0;
+    render(64);
+    check("LEVEL 0: the head's grains end", grains_on(0) == 0u);
+    snd_play = 0;
+    tape_like = 0;
 }
 
 static void synth_pages(void)                          /* SEQ: the SYNTH pages edit the ALGORITHM preset */
@@ -819,6 +982,7 @@ int main(void)
     synth();
     tape_tests();
     three_heads();
+    grain_tests();
     synth_pages();
     synth_sound();
     tape_screen();

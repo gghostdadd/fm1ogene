@@ -7,8 +7,9 @@
  *  - the tape: one loop of mono audio in the pool. HI 16-bit at FS/2 (~7 s), MID 8-bit mu-law at FS/2 (~14 s), LO
  *    mu-law at FS/4 (~28 s); LENGTH shortens the loop. The record head writes synth x INPUT + old x FEEDBACK while
  *    REC is on (REC off: the tape is frozen).
- *  - the playheads (3): each reads the tape at its SPEED and DIRECTION (interpolated), at its LEVEL and PAN. PLAY
- *    stops them.
+ *  - the playheads (3): each travels along the tape at SCAN in its DIRECTION and plays grains from where it is: up
+ *    to 4 overlapping slices (SIZE, DENSITY) read at SPEED (the pitch; FINE, JITTER), each under a window (SHAPE),
+ *    from around the head (SPRAY), some backwards (REVERSE); at its LEVEL and PAN. PLAY stops them.
  *  - out: synth x DRY + the playheads, x VOLUME, through a soft knee (three loud heads bend, not crack).
  * The main loop writes the snd_* fields and the parameters (data.c, aligned int16: no torn reads) and calls
  * tape_clear / tape_mode / tape_length (never the ISR). Fixed point: Q15 samples, phases in 2^32, no divides in the
@@ -92,6 +93,24 @@ static uint8_t tape_mem[TAPE_BYTES] __attribute__((section(".pool"), aligned(4))
 static int16_t SIN[SIN_N];       /* Q15, made at init (sin_init) */
 static int16_t ULAW[256];        /* mu-law byte -> Q15 */
 
+/* ---------------------------------------------------------------- grains --- */
+#define NGR 4u                   /* grains per playhead (DENSITY 1 .. 4 overlap) */
+
+typedef struct {                 /* one grain: a slice of tape read at the head's pitch under a window */
+    uint32_t pos, inc;           /* Q12 tape samples; the step a sample */
+    int32_t age, len, fl, finc;  /* samples played, its length, its fades' length, 2^24 / fl */
+    uint8_t rev;                 /* read backwards */
+} grain_t;
+
+typedef struct {                 /* a playhead's grain settings, made in the main loop (grains_apply): no divides in
+                                  * the ISR. A grain takes them when it starts. */
+    int32_t len, fl, finc, every;    /* samples; fades; 2^24 / fl (fades that cross add up to 1); a grain each `every` */
+    int32_t gain;                    /* Q15: the overlapping windows' sum brought back to ~1 */
+    uint32_t spray;                  /* the largest random offset from the head, tape samples */
+    uint32_t jitter, reverse;        /* % */
+    uint32_t fine;                   /* FINE as a factor of the pitch, Q16 */
+} gset_t;
+
 static struct {
     voice_t v[NV];
     uint32_t keys, age, noise;   /* the note keys last block; the voice counter; the noise generator */
@@ -104,8 +123,12 @@ static struct {
     uint32_t rp;                 /* the record head, tape samples */
     int32_t in_acc;              /* the synth summed over the tape sample being made */
     uint32_t tick;               /* output samples into it */
-    uint32_t hp[3];              /* the playheads, Q12 tape samples */
+    uint32_t hp[3];              /* the playheads (where their grains start), Q12 tape samples */
     int8_t way[3];               /* PING: the way now */
+    grain_t gr[3][NGR];
+    int32_t next[3];             /* samples to the head's next grain */
+    gset_t gs[3];
+    uint32_t rnd;                /* the grains' random numbers */
     uint8_t peak[NPEAK];         /* the tape's level per 512 samples, 0..255 */
     volatile uint8_t stop_req;
 } eng;
@@ -162,6 +185,34 @@ static inline void tape_wr(uint32_t i, int32_t s)
 }
 
 /* ---------------------------------------------------------- main loop side --- */
+static void grains_reset(void)   /* every grain gone, each head starts a new one at once (main loop, PLAY off) */
+{
+    memset(eng.gr, 0, sizeof eng.gr);
+    eng.next[0] = eng.next[1] = eng.next[2] = 0;
+}
+
+static void grains_apply(void)   /* main loop, every frame: the GRAINS / PLAYHEAD 2 values -> the ISR's form */
+{
+    uint32_t h;
+    for (h = 0; h < 3u; h++) {
+        const int16_t *p = head[h];
+        gset_t g;
+        int32_t shape = p[HP_SHAPE], d = p[HP_DENS];
+        g.len = p[HP_SIZE] * (FS / 10) / 100;                          /* ms -> samples */
+        g.fl = g.len * (102 - shape) / 204;                            /* SHAPE 0: all fade (Hann); 100: ~1 % */
+        g.fl = g.fl < 16 ? 16 : g.fl;
+        g.finc = (1 << 24) / g.fl;
+        g.every = g.len / d;
+        g.gain = 32767 * 204 / (d * (102 + shape));                    /* 1 / (d x the window's mean) */
+        g.gain = g.gain > 32767 ? 32767 : g.gain;
+        g.spray = (uint32_t)p[HP_SPRAY] * ((uint32_t)FS >> eng.div_sh) / 100u;   /* up to a second of tape */
+        g.jitter = (uint32_t)p[HP_JITTER];
+        g.reverse = (uint32_t)p[HP_REVERSE];
+        g.fine = (uint32_t)(65536 + p[HP_FINE] * 38);                  /* cents: 2^(c / 1200) ~ 1 + c x 0.000578 */
+        eng.gs[h] = g;
+    }
+}
+
 static void tape_clear(void)     /* erase the tape (CLEAR, a new quality) */
 {
     uint8_t was = eng.busy;
@@ -187,6 +238,7 @@ static void tape_mode(uint32_t q, uint32_t length_pc)    /* GLOBAL TAPE: 0 HI, 1
     eng.cap = eng.hi ? TAPE_BYTES / 2u : TAPE_BYTES;
     eng.rp = 0;
     tape_length(length_pc);
+    grains_reset();
     eng.hp[0] = 0;                                   /* playhead 1 where recording starts; 2 and 3 spread */
     eng.hp[1] = (eng.len / 3u) << 12;
     eng.hp[2] = (eng.len * 2u / 3u) << 12;
@@ -218,6 +270,7 @@ static void snd_init(void)
     uint32_t h;
     sin_init();
     synth_apply_all();
+    eng.rnd = 12345u;
     for (h = 0; h < 3u; h++)
         eng.way[h] = 1;
     eng.noise = 22222u;
@@ -326,8 +379,48 @@ static void env_block(voice_t *v, const preset_t *p)   /* one block of a voice's
 static __attribute__((noinline)) void heads_wrap(uint32_t lq)   /* LENGTH got shorter: the heads back inside */
 {
     uint32_t h;
-    for (h = 0; h < 3u; h++)
+    for (h = 0; h < 3u; h++) {
+        uint32_t g;
         eng.hp[h] %= lq;
+        for (g = 0; g < NGR; g++)
+            eng.gr[h][g].pos %= lq;
+    }
+}
+
+static __attribute__((noinline)) void grain_start(uint32_t h, uint32_t centre, uint32_t inc, uint32_t lq)
+{
+    const gset_t *s = &eng.gs[h];
+    grain_t *g = &eng.gr[h][0];
+    uint32_t i, r, back;
+    for (i = 0; i < NGR; i++) {                      /* a free slot, else the oldest grain */
+        if (!eng.gr[h][i].len) {
+            g = &eng.gr[h][i];
+            break;
+        }
+        if (eng.gr[h][i].age > g->age)
+            g = &eng.gr[h][i];
+    }
+    r = eng.rnd = eng.rnd * 1664525u + 1013904223u;
+    if (s->spray) {                                  /* SPRAY: somewhere around the head */
+        int32_t off = ((int32_t)(r >> 16) - 32768) * (int32_t)s->spray >> 15;   /* (32-bit: no 64-bit divide) */
+        int32_t l = (int32_t)(lq >> 12), p = ((int32_t)(centre >> 12) + off) % l;
+        centre = (uint32_t)(p < 0 ? p + l : p) << 12 | (centre & 4095u);
+    }
+    inc = (uint32_t)((uint64_t)inc * s->fine >> 16);
+    if (s->jitter) {                                 /* JITTER: this grain's pitch, up to +-half */
+        int32_t j = (int32_t)((r >> 4) & 0xFFFu) - 2048;   /* -2048 .. 2047 */
+        inc = (uint32_t)((int64_t)inc * (65536 + j * (int32_t)s->jitter * 16 / 100) >> 16);
+    }
+    back = head[h][HP_DIR] == 1 || (head[h][HP_DIR] == 2 && eng.way[h] < 0);
+    if (s->reverse && ((r >> 8) & 127u) * 100u / 128u < s->reverse)   /* REVERSE: this grain the other way */
+        back = !back;
+    g->pos = centre >= lq ? 0u : centre;
+    g->inc = inc ? inc : 1u;
+    g->age = 0;
+    g->len = s->len;
+    g->fl = s->fl;
+    g->finc = s->finc;
+    g->rev = (uint8_t)back;
 }
 
 static inline uint32_t head_step(uint32_t h, uint32_t pos, uint32_t inc, uint32_t lq)  /* one move of a playhead */
@@ -459,26 +552,62 @@ static void snd_audio(int32_t *out, uint32_t n)
                 }
             }
         }
-        if (snd_play)                                /* the three playheads, each into the mix */
+        if (snd_play)                                /* the three playheads: grains, each into the mix */
             for (h = 0; h < 3u; h++) {
-                uint32_t pos = eng.hp[h], inc = ((uint32_t)head[h][HP_SPEED] * 10486u >> 8) >> sh; /* x 4096/100 */
+                const gset_t *gs = &eng.gs[h];
+                uint32_t centre = eng.hp[h], g;
+                uint32_t scan = ((uint32_t)head[h][HP_SCAN] * 10486u >> 8) >> sh;   /* x 4096 / 100 */
+                uint32_t pitch = ((uint32_t)head[h][HP_SPEED] * 10486u >> 8) >> sh;
                 uint32_t pan = (uint32_t)(head[h][HP_PAN] + 50);             /* 0 .. 100 */
-                int32_t lvl = head[h][HP_LEVEL] * 327, gl, gr;
-                if (!lvl) {                          /* silent: it only moves */
-                    eng.hp[h] = head_step(h, pos, inc * n, lq);
+                int32_t lvl = head[h][HP_LEVEL] * 327, gl, gr, next = eng.next[h];
+                if (!lvl) {                          /* silent: it only travels, its grains end */
+                    eng.hp[h] = head_step(h, centre, scan * n, lq);
+                    for (g = 0; g < NGR; g++)
+                        eng.gr[h][g].len = 0;
                     continue;
                 }
+                lvl = lvl * gs->gain >> 15;
                 gl = SIN[(100u - pan) * 5243u >> 10] * lvl >> 15;        /* equal power: x 512 / 100 */
                 gr = SIN[pan * 5243u >> 10] * lvl >> 15;
                 for (j = 0; j < n; j++) {
-                    uint32_t a = pos >> 12, b = a + 1u >= eng.len ? 0u : a + 1u;
-                    int32_t s0 = tape_rd(a), s;
-                    s = s0 + ((tape_rd(b) - s0) * (int32_t)(pos & 4095u) >> 12);
-                    out[2u * j] += s * gl >> 15;
-                    out[2u * j + 1u] += s * gr >> 15;
-                    pos = head_step(h, pos, inc, lq);
+                    int32_t acc = 0;
+                    if (--next <= 0) {               /* a new grain where the head is now */
+                        grain_start(h, centre, pitch, lq);
+                        next += gs->every;
+                    }
+                    for (g = 0; g < NGR; g++) {
+                        grain_t *q = &eng.gr[h][g];
+                        uint32_t a, b, pos = q->pos;
+                        int32_t s0, x, t, w;
+                        if (!q->len)
+                            continue;
+                        a = pos >> 12;
+                        b = a + 1u >= eng.len ? 0u : a + 1u;
+                        s0 = tape_rd(a);
+                        x = s0 + ((tape_rd(b) - s0) * (int32_t)(pos & 4095u) >> 12);
+                        t = q->age < q->fl ? q->age * q->finc >> 8
+                            : q->age >= q->len - q->fl ? (q->len - q->age) * q->finc >> 8 : 65536;
+                        if (t >= 65536)
+                            w = 32767;
+                        else {                       /* the fade: sin^2, a Hann half (two halves sum to 1) */
+                            w = SIN[t >> 7];
+                            w = w * w >> 15;
+                        }
+                        acc += x * w >> 15;
+                        if (q->rev)
+                            pos = pos >= q->inc ? pos - q->inc : pos + lq - q->inc;
+                        else if ((pos += q->inc) >= lq)
+                            pos -= lq;
+                        q->pos = pos;
+                        if (++q->age >= q->len)
+                            q->len = 0;
+                    }
+                    out[2u * j] += (acc >> 2) * gl >> 13;
+                    out[2u * j + 1u] += (acc >> 2) * gr >> 13;
+                    centre = head_step(h, centre, scan, lq);
                 }
-                eng.hp[h] = pos;
+                eng.hp[h] = centre;
+                eng.next[h] = next;
             }
     }
 

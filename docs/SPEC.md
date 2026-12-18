@@ -19,7 +19,7 @@ The FM-1 has no audio input: the synth is the only source.
 | ALGORITHM | the synth's sound preset (8: PAD, GLASS, REED, BOW, AIR, BELL, DUST, SUB) |
 | PRESETS | scene 1–8: turning selects and loads a scene |
 | KNOB 1–4 | the four values of the page on screen |
-| EDIT | page PLAYHEAD: SPEED, DIRECTION, LEVEL, PAN (of the selected playhead) |
+| EDIT | page PLAYHEAD 1: SPEED (the grains' pitch), SCAN (how fast the head travels), LEVEL, PAN; press again for PLAYHEAD 2: DIRECTION, REVERSE (the chance a grain plays backwards), JITTER (random pitch per grain), FINE (cents) |
 | ENV | page GRAINS: SIZE, SPRAY, SHAPE, DENSITY (of the selected playhead) |
 | LFO | page DRIFT: RATE, DEPTH, TARGET, WANDER (of the selected playhead) |
 | FX | page TAPE: FEEDBACK, SATURATE, WOW, TONE (shared) |
@@ -74,11 +74,15 @@ The platform's start-up and recovery screens stay as they are.
 
   ADPCM would be longer but cannot be read backwards or from any point cheaply, so it is left out.
 - **Record head:** writes input × INPUT + old tape × FEEDBACK (sound-on-sound); REC off writes nothing.
-- **Playheads (3):** each reads the tape in grains: SPEED 0.25 × .. 8.00 × (a magnitude: DIRECTION gives the way;
-  tape-style, faster is higher; snapped per SCL: octaves 0.25 / 0.5 / 1 / 2 / 4 / 8 ×; fifths add 0.38, 0.75, 1.5,
-  3 and 6 ×; FREE in steps of 0.01 × up to 2 ×, 0.02 × up to 4 ×, 0.05 × above). With the grains (milestone 3) a
-  separate SCAN sets how fast a head travels along the tape, apart from the grains' pitch (SPEED), so heads can race
-  across the tape without rising in pitch.
+- **Playheads (3):** each travels along the tape at SCAN (0 = frozen in place .. 8.00 ×, in its DIRECTION) and plays
+  grains from where it is: SPEED 0.25 × .. 8.00 × is their pitch (a magnitude: DIRECTION gives the way; SCAN = SPEED
+  sounds like tape; faster is higher; snapped per SCL: octaves 0.25 / 0.5 / 1 / 2 / 4 / 8 ×; fifths add 0.38, 0.75, 1.5,
+  3 and 6 ×; FREE in steps of 0.01 × up to 2 ×, 0.02 × up to 4 ×, 0.05 × above). Grains: up to 4 per head
+  overlapping (DENSITY 1–4, a new one every SIZE / DENSITY), SIZE 20–800 ms, each under a window whose fades are
+  sin² halves (SHAPE 0: all fade, a Hann; 100: ~1 % fades, near-square; overlapping fades sum to 1, and a gain
+  brings the windows' sum back to ~1), started up to SPRAY % of a second of tape either side of the head
+  (wrapping round the loop), REVERSE % of them backwards, JITTER % of half an octave of random pitch each, FINE
+  ±50 cents.
   DIRECTION FWD / REV / PING-PONG, LEVEL, PAN; grains SIZE 20–800 ms,
   SPRAY (random offset around the head), SHAPE (soft Hann .. near-square), DENSITY (overlapping grains, 1–4);
   DRIFT: an LFO with RATE, DEPTH, TARGET (speed, position, level, pan) and WANDER (smooth randomness). Reading
@@ -125,7 +129,7 @@ Each milestone is installed and checked on the real FM-1 before the next starts.
 1. **Skeleton:** every page and control showing its values (SOON where not built), the synth on the keys, the tape
    recording, playhead 1 at normal speed. Measure the CPU load on the unit.
 2. **Three playheads:** speed, direction, level, pan, the snapping modes.
-3. **Grains:** size, spray, shape, density; SCAN (travel apart from pitch).
+3. **Grains:** size, spray, shape, density; SCAN (travel apart from pitch); reverse, jitter, fine.
 4. **Tape:** feedback, record head page, saturate, wow, tone, the three quality settings.
 5. **Drift:** the LFOs.
 6. **Scenes and MIDI:** saving, PRESETS, CCs, HOLD over MIDI; the HOME screen finished.

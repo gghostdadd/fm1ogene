@@ -1,16 +1,17 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 GHOSTDAD */
-/* FM1ogene's parameters (docs/SPEC.md): three playheads (page PLAYHEAD, GRAINS, DRIFT each), the record head, the
- * shared TAPE page and GLOBAL. Every value is an int16_t in its own range; a page is four of them. Main loop only
- * (milestone 1a: nothing here reaches the sound yet but VOLUME). */
+/* FM1ogene's parameters (docs/SPEC.md): three playheads (pages PLAYHEAD 1 and 2, GRAINS, DRIFT each), the record
+ * head, the shared TAPE page, GLOBAL and the SYNTH pages. Every value is an int16_t in its own range; a page is four
+ * of them. The main loop writes them; sound.c reads them (aligned int16: no torn reads). */
 
 enum { H_P1, H_P2, H_P3, H_REC, NHEAD };                      /* SELECT: the three playheads, then the record head */
-enum { PG_HEAD, PG_GRAIN, PG_DRIFT, PG_TAPE, PG_GLOBAL, PG_SYN1, PG_SYN2, NPG }; /* EDIT ENV LFO FX GLO SEQ SEQ */
-enum { F_NUM, F_PCT, F_SPEED, F_PAN, F_OPT, F_MS, F_SIGNED, F_CH, F_ACT, F_TIME };
+enum { PG_HEAD, PG_GRAIN, PG_DRIFT, PG_HEAD2, PG_TAPE, PG_GLOBAL, PG_SYN1, PG_SYN2, NPG }; /* EDIT ENV LFO EDIT FX GLO SEQ SEQ */
+enum { F_NUM, F_PCT, F_SPEED, F_PAN, F_OPT, F_MS, F_SIGNED, F_CH, F_ACT, F_TIME, F_SCAN };
 enum { SP_ATTACK, SP_RELEASE, SP_BRIGHT, SP_COLOUR, SP_DECAY, SP_SUSTAIN, SP_NOISE, SP_DETUNE, NSP }; /* SYNTH 1, 2 */
 enum { SN_OCT, SN_FIFTH, SN_FREE, NSNAP };                     /* SCL: how SPEED snaps */
-enum { HP_SPEED, HP_DIR, HP_LEVEL, HP_PAN, HP_SIZE, HP_SPRAY, HP_SHAPE, HP_DENS,
-       HP_RATE, HP_DEPTH, HP_TARGET, HP_WANDER, NHP };          /* a playhead's 12 values: page p, knob k = 4p + k */
+enum { HP_SPEED, HP_SCAN, HP_LEVEL, HP_PAN, HP_SIZE, HP_SPRAY, HP_SHAPE, HP_DENS,
+       HP_RATE, HP_DEPTH, HP_TARGET, HP_WANDER, HP_DIR, HP_REVERSE, HP_JITTER, HP_FINE, NHP };
+                                 /* a playhead's 16 values: page p (PG_HEAD .. PG_HEAD2), knob k = 4p + k */
 enum { RP_INPUT, RP_FEEDBACK, RP_LENGTH, RP_CLEAR };            /* the record head's page (FEEDBACK is TAPE's) */
 enum { TP_FEEDBACK, TP_SATURATE, TP_WOW, TP_TONE };
 enum { GP_TAPE, GP_VOLUME, GP_DRY, GP_MIDICH };
@@ -31,7 +32,7 @@ static const char *const TARGET_OPT[] = {"SPEED", "POS", "LEVEL", "PAN"};
 static const char *const TAPEQ_OPT[] = {"HI", "MID", "LO"};
 static const char *const SNAP_NAME[NSNAP] = {"OCT", "5TH", "FREE"};
 static const char *const PRESET_NAME[NPRESET] = {"PAD", "GLASS", "REED", "BOW", "AIR", "BELL", "DUST", "SUB"};
-static const char *const PAGE_NAME[NPG] = {"PLAYHEAD", "GRAINS", "DRIFT", "TAPE", "GLOBAL", "SYNTH", "SYNTH"};
+static const char *const PAGE_NAME[NPG] = {"PLAYHEAD", "GRAINS", "DRIFT", "PLAYHEAD", "TAPE", "GLOBAL", "SYNTH", "SYNTH"};
 static const char *const HEAD_NAME[NHEAD] = {"1", "2", "3", "REC"};
 
 /* the synth's pages (SEQ): the current ALGORITHM preset's sound. COLOUR is the FM modulator's ratio to the note */
@@ -63,14 +64,17 @@ static int16_t time_turn(int32_t v, int32_t steps, const pdef_t *d)   /* ms valu
     return clamp16(v + steps * st, d->lo, d->hi);
 }
 
-/* the playhead's pages; SPEED is a magnitude in hundredths (DIRECTION gives the way), snapped by SCL */
+/* the playhead's pages. SPEED is the grains' pitch (hundredths, snapped by SCL), SCAN how fast the head travels
+ * along the tape (0: frozen in place); both magnitudes, DIRECTION gives the way. SCAN = SPEED plays like tape. */
 static const pdef_t HEAD_DEF[NHP] = {
-    {"SPEED", 25, 800, 100, 1, F_SPEED, 0},   {"DIRECTION", 0, 2, 0, 1, F_OPT, DIR_OPT},
+    {"SPEED", 25, 800, 100, 1, F_SPEED, 0},   {"SCAN", 0, 800, 100, 1, F_SCAN, 0},
     {"LEVEL", 0, 100, 70, 1, F_PCT, 0},       {"PAN", -50, 50, 0, 1, F_PAN, 0},
-    {"SIZE", 20, 800, 200, 10, F_MS, 0},      {"SPRAY", 0, 100, 10, 1, F_PCT, 0},
-    {"SHAPE", 0, 100, 70, 1, F_PCT, 0},       {"DENSITY", 1, 4, 2, 1, F_NUM, 0},
+    {"SIZE", 20, 800, 200, 1, F_TIME, 0},      {"SPRAY", 0, 100, 10, 1, F_PCT, 0},
+    {"SHAPE", 0, 100, 40, 1, F_PCT, 0},       {"DENSITY", 1, 4, 2, 1, F_NUM, 0},
     {"RATE", 0, 100, 20, 1, F_PCT, 0},        {"DEPTH", 0, 100, 15, 1, F_PCT, 0},
     {"TARGET", 0, 3, 1, 1, F_OPT, TARGET_OPT}, {"WANDER", 0, 100, 30, 1, F_PCT, 0},
+    {"DIRECTION", 0, 2, 0, 1, F_OPT, DIR_OPT}, {"REVERSE", 0, 100, 0, 1, F_PCT, 0},
+    {"JITTER", 0, 100, 0, 1, F_PCT, 0},       {"FINE", -50, 50, 0, 1, F_SIGNED, 0},
 };
 static const pdef_t REC_DEF[4] = {
     {"INPUT", 0, 100, 80, 1, F_PCT, 0},       {"FEEDBACK", 0, 100, 70, 1, F_PCT, 0},
@@ -85,7 +89,8 @@ static const pdef_t GLOB_DEF[4] = {
     {"DRY", 0, 100, 30, 1, F_PCT, 0},         {"MIDI CH", 0, 16, 0, 1, F_CH, 0},
 };
 /* the three playheads' own starting points: different speeds, ways and places in the stereo field */
-static const int16_t HEAD_START[3][4] = {{100, 0, 70, -30}, {50, 1, 60, 30}, {200, 2, 40, 0}};
+static const int16_t HEAD_START[3][4] = {{100, 100, 70, -30}, {50, 50, 60, 30}, {200, 200, 40, 0}};
+static const int16_t DIR_START[3] = {0, 1, 2};    /* FWD, REV, PING */
 
 static int16_t head[3][NHP];     /* the playheads */
 static int16_t recp[4];          /* the record head: INPUT, (FEEDBACK: tape[0]), LENGTH, CLEAR */
@@ -124,6 +129,11 @@ static int16_t snap_speed(int32_t v, uint32_t mode)         /* the nearest step 
     return l[best];
 }
 
+static int16_t scan_turn(int32_t v, int32_t steps)          /* SCAN: from 0 (frozen), finer when slow */
+{
+    return clamp16(v + steps * (v < 200 ? 1 : v < 400 ? 2 : 5), 0, 800);
+}
+
 static int16_t speed_turn(int32_t v, int32_t steps, uint32_t mode)   /* SPEED turned: whole steps of the mode */
 {
     uint32_t n, i;
@@ -148,8 +158,12 @@ static void data_defaults(void)
         for (i = 0; i < 4u; i++)
             head[h][i] = HEAD_START[h][i];
     }
+    for (h = 0; h < 3u; h++)
+        head[h][HP_DIR] = DIR_START[h];
     head[H_P2][HP_SIZE] = 400;
     head[H_P3][HP_SIZE] = 120;
+    head[H_P2][HP_SPRAY] = 30;
+    head[H_P3][HP_SPRAY] = 20;
     for (h = 0; h < NPRESET; h++)
         for (i = 0; i < NSP; i++)
             synp[h][i] = SYN_START[h][i];

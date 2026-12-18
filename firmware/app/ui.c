@@ -99,6 +99,7 @@ static void fmt_value(char *b, const pdef_t *d, int32_t v)
 {
     switch (d->fmt) {
     case F_SPEED:
+    case F_SCAN:
     {
         uint32_t n;
         num(b, v / 100);
@@ -362,8 +363,10 @@ static const char *hint_text(void)
         cat(b, "%", sizeof b);
         return b;
     }
-    if (ui.sel == H_REC && (ui.page == PG_GRAIN || ui.page == PG_DRIFT))
+    if (ui.sel == H_REC && (ui.page == PG_GRAIN || ui.page == PG_DRIFT || ui.page == PG_HEAD2))
         return "PLAYHEADS ONLY: SELECT 1-3";
+    if (ui.sel != H_REC && (ui.page == PG_HEAD || ui.page == PG_HEAD2))
+        return ui.page == PG_HEAD ? "PLAYHEAD 1 OF 2   EDIT: MORE" : "PLAYHEAD 2 OF 2   EDIT: BACK";
     str_cpy(b, "SCENE ", sizeof b);
     num(b + 6, ui.scene + 1);
     cat(b, "   ", sizeof b);
@@ -460,7 +463,9 @@ static void btn_down(uint32_t b)
     char t[28];
     uint32_t h;
     switch (b) {
-    case B_EDIT: go_page(PG_HEAD); break;
+    case B_EDIT:                                 /* PLAYHEAD 1, 2, 1 .. (the record head: its one page) */
+        go_page(ui.view == V_PAGE && ui.page == PG_HEAD && ui.sel != H_REC ? PG_HEAD2 : PG_HEAD);
+        break;
     case B_ENV: go_page(PG_GRAIN); break;
     case B_LFO: go_page(PG_DRIFT); break;
     case B_FX: go_page(PG_TAPE); break;
@@ -525,6 +530,8 @@ static void knob_turn(uint32_t k, int32_t s)
     }
     if (d->fmt == F_SPEED)
         *v = speed_turn(*v, s, ui.snap);
+    else if (d->fmt == F_SCAN)
+        *v = scan_turn(*v, s);
     else if (d->fmt == F_TIME)
         *v = time_turn(*v, s, d);
     else
@@ -592,7 +599,7 @@ static void master_pot(void)                     /* the MASTER pot sets VOLUME o
 
 static void leds(void)
 {
-    static const uint8_t PAGE_BTN[NPG] = {B_EDIT, B_ENV, B_LFO, B_FX, B_GLO, B_SEQ, B_SEQ};
+    static const uint8_t PAGE_BTN[NPG] = {B_EDIT, B_ENV, B_LFO, B_EDIT, B_FX, B_GLO, B_SEQ, B_SEQ};
     uint32_t b, i;
     for (b = 0; b < NB; b++) {
         int on = 0;
@@ -630,6 +637,7 @@ static void ui_frame(void)
             btn_down(b);
     encoders();
     master_pot();
+    grains_apply();
     heads_from_engine();
     ui.wave_sig = wave_read();
     ui.last_ms = fm1_ms;
