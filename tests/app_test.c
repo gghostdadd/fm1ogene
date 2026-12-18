@@ -1002,12 +1002,21 @@ static void mute_solo(void)                             /* HOME held + keys 1-3:
     tape_like = 1;
     host_press(B_HOME, 1);
     frames(1);
-    check("HOME held: the hint says what the keys do", str_eq(hint_text(), "KEYS 1-3: MUTE   TWICE: SOLO") &&
+    check("HOME held: the hint says what the keys do", str_eq(hint_text(), "WHITE KEYS 1-3: MUTE  TWICE: SOLO") &&
                                                            ui.view == V_PAGE);
-    fm1_in.notes = 1u;
+    check("HOME held: the mute keys (F3 G3 A3) lit, the others dark",
+          host_led[14] && host_led[16] && host_led[18] && !host_led[15] && !host_led[17]);
+    fm1_in.notes = 2u;                                  /* F#3, a black key: not a mute key */
+    frames(1);
+    check("HOME + the black key F#3: nothing muted, no note", ui.mute == 0u && voices_on() == 0u);
+    fm1_in.notes = 0;
+    frames(1);
+    fm1_ms += 400;
+    fm1_in.notes = 1u;                                  /* F3 */
     frames(1);
     check("HOME + key 1: playhead 1 muted, no note played",
           (ui.mute & 1u) && !(snd_heads & 1u) && voices_on() == 0u && str_eq(ui.flash, "PLAYHEAD 1 MUTED"));
+    check(".. and its key goes dark (head 1 not heard)", !host_led[14] && host_led[16]);
     fm1_in.notes = 0;
     frames(1);
     host_press(B_HOME, 0);
@@ -1050,11 +1059,11 @@ static void mute_solo(void)                             /* HOME held + keys 1-3:
     reset_ui();
     host_press(B_HOME, 1);
     frames(1);
-    fm1_in.notes = 2u;
+    fm1_in.notes = 4u;   /* G3 */
     frames(1);
     fm1_in.notes = 0;
     frames(1);
-    fm1_in.notes = 2u;
+    fm1_in.notes = 4u;   /* G3 */
     frames(1);
     fm1_in.notes = 0;
     frames(1);
@@ -1068,11 +1077,11 @@ static void mute_solo(void)                             /* HOME held + keys 1-3:
     host_png("build/shots/home_solo.png");
     host_press(B_HOME, 1);
     frames(1);
-    fm1_in.notes = 2u;
+    fm1_in.notes = 4u;   /* G3 */
     frames(1);
     fm1_in.notes = 0;
     frames(1);
-    fm1_in.notes = 2u;
+    fm1_in.notes = 4u;   /* G3 */
     frames(1);
     fm1_in.notes = 0;
     frames(1);
@@ -1081,20 +1090,24 @@ static void mute_solo(void)                             /* HOME held + keys 1-3:
     check("twice again: solo off, playhead 3 still muted", ui.solo == -1 && snd_heads == 3u &&
                                                                str_eq(ui.flash, "SOLO OFF") && ui.view == V_HOME);
     fm1_ms += 400;
+    ui.mute = 0;                                        /* (every head heard again) */
     host_press(B_HOME, 1);
     frames(1);
-    fm1_in.notes = 4u;
+    fm1_in.notes = 16u;  /* A3 */
     frames(1);
     fm1_in.notes = 0;
+    frames(1);
+    check("HOME + A3: playhead 3 muted (its key dark)", (snd_heads & 4u) == 0u && !host_led[18] &&
+                                                            str_eq(ui.flash, "PLAYHEAD 3 MUTED"));
     fm1_ms += 400;                                      /* (slower than a double tap) */
     frames(1);
-    fm1_in.notes = 4u;
+    fm1_in.notes = 16u;  /* A3 */
     frames(1);
     fm1_in.notes = 0;
     frames(1);
     host_press(B_HOME, 0);
     frames(1);
-    check("two slow taps: muted, then on again (no solo)", ui.solo == -1 && snd_heads == 3u);
+    check("two slow taps: muted, then on again (no solo)", ui.solo == -1 && snd_heads == 7u);
     ui.mute = 0;
     ui.solo = -1;
     snd_play = 0;
@@ -1108,6 +1121,11 @@ static void tape_mode_off(void)                         /* DENSITY OFF: a head p
     reset_ui();
     select_head(H_P1);
     press(B_ENV);
+    check("DENSITY starts OFF on every head (plain tape until grains are chosen)",
+          head[0][HP_DENS] == 0 && head[1][HP_DENS] == 0 && head[2][HP_DENS] == 0 &&
+              (grains_apply(), eng.gs[0].every == 0));
+    detents(EN_K4, 1, 1);
+    check("DENSITY up from OFF: 1 grain", head[0][HP_DENS] == 1);
     detents(EN_K4, -1, 5);
     check("DENSITY down past 1: OFF", head[0][HP_DENS] == 0 && (grains_apply(), eng.gs[0].every == 0));
     record_a4(1);

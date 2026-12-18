@@ -36,6 +36,7 @@ static struct {
 } ui;
 
 #define TAP2_MS 350u     /* two taps of one key within this: solo */
+static const uint8_t MUTE_KEY[3] = {0, 2, 4};   /* HOME held: the first three white keys (F3 G3 A3) mute heads 1-3 */
 
 static int head_on(uint32_t h) { return h < 3u && (ui.solo >= 0 ? (int)h == ui.solo : !(ui.mute >> h & 1u)); }
 static int home_held(void) { return (fm1_in.buttons & panel_mask(B_HOME)) != 0; }
@@ -407,7 +408,7 @@ static const char *hint_text(void)
     if (flash_on())
         return ui.flash;
     if (home_held())
-        return "KEYS 1-3: MUTE   TWICE: SOLO";
+        return "WHITE KEYS 1-3: MUTE  TWICE: SOLO";
     if (syn_page())
         return ui.page == PG_SYN1 ? "SYNTH 1 OF 2   SEQ: MORE" : "SYNTH 2 OF 2   SEQ: BACK";
     if (ui.view == V_HOME) {                     /* the loop's length and the audio load */
@@ -575,7 +576,7 @@ static void btn_down(uint32_t b)
     }
 }
 
-static void head_tap(uint32_t h)                 /* HOME held, key h + 1: mute it; twice quickly: solo it */
+static void head_tap(uint32_t h)                 /* HOME held, white key h + 1: mute it; twice quickly: solo it */
 {
     char t[28];
     ui.home_used = 1;
@@ -605,7 +606,7 @@ static void home_keys(void)                      /* HOME: held with keys, mute a
         if (down)
             ui.home_used = 1;
         for (k = 0; k < 3u; k++)
-            if (down >> k & 1u)
+            if (down >> MUTE_KEY[k] & 1u)
                 head_tap(k);
     }
     snd_heads = (uint8_t)(ui.solo >= 0 ? 1u << ui.solo : 7u & ~ui.mute);
@@ -713,6 +714,9 @@ static void leds(void)
     }
     for (i = 0; i < 27u; i++)
         fm1_led_key(14u + i, (int)((fm1_in.notes >> i) & 1u));
+    if (home_held())                             /* HOME held: the mute keys lit for the heads heard */
+        for (i = 0; i < 3u; i++)
+            fm1_led_key(14u + MUTE_KEY[i], head_on(i));
 }
 
 static void ui_init(void)

@@ -20,12 +20,12 @@ The FM-1 has no audio input: the synth is the only source.
 | PRESETS | scene 1–8: turning selects and loads a scene |
 | KNOB 1–4 | the four values of the page on screen |
 | EDIT | page PLAYHEAD 1: SPEED (the grains' pitch), SCAN (how fast the head travels), LEVEL, PAN; press again for PLAYHEAD 2: DIRECTION, REVERSE (the chance a grain plays backwards), JITTER (random pitch per grain), FINE (cents) |
-| ENV | page GRAINS: SIZE, SPRAY, SHAPE, DENSITY (OFF, 1–4; OFF: the head plays plain tape, travelling at SPEED) |
+| ENV | page GRAINS: SIZE, SPRAY, SHAPE, DENSITY (OFF, 1–4; OFF, the default: the head plays plain tape, travelling at SPEED; 1–4 turns grains on) |
 | LFO | page DRIFT: RATE, DEPTH, TARGET, WANDER (of the selected playhead) |
 | FX | page TAPE: FEEDBACK, SATURATE, WOW, TONE (shared) |
 | SCL | speed snapping, cycles OCTAVES → FIFTHS → FREE (shown in the header) |
 | GLO | page GLOBAL: TAPE (quality), VOLUME, DRY, MIDI CH |
-| HOME | tapped: the overview, the tape strip and all heads. Held: keys 1–3 (the lowest) mute / unmute playheads 1–3, and two taps within 350 ms solo that head (again: solo off); keys pressed with HOME play no note until let go. Mutes glide over ~25 ms and a muted head keeps travelling |
+| HOME | tapped: the overview, the tape strip and all heads. Held: the first three white keys (F3 G3 A3) mute / unmute playheads 1–3 (lit while HOME is held for the heads heard), and two taps within 350 ms solo that head (again: solo off); keys pressed with HOME play no note until let go. Mutes glide over ~25 ms and a muted head keeps travelling |
 | REC | recording on / off. Off freezes the tape (the playheads keep reading) |
 | PLAY | the playheads run / stop (stopped: silent, the tape is kept) |
 | ARP | HOLD: the held notes latch and keep sounding (a drone for the tape) until ARP again |

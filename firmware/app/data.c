@@ -71,7 +71,7 @@ static const pdef_t HEAD_DEF[NHP] = {
     {"SPEED", 25, 800, 100, 1, F_SPEED, 0},   {"SCAN", 0, 800, 100, 1, F_SCAN, 0},
     {"LEVEL", 0, 100, 70, 1, F_PCT, 0},       {"PAN", -50, 50, 0, 1, F_PAN, 0},
     {"SIZE", 20, 800, 200, 1, F_TIME, 0},      {"SPRAY", 0, 100, 10, 1, F_PCT, 0},
-    {"SHAPE", 0, 100, 40, 1, F_PCT, 0},       {"DENSITY", 0, 4, 2, 1, F_OPT, DENS_OPT},
+    {"SHAPE", 0, 100, 40, 1, F_PCT, 0},       {"DENSITY", 0, 4, 0, 1, F_OPT, DENS_OPT},
     {"RATE", 0, 100, 20, 1, F_PCT, 0},        {"DEPTH", 0, 100, 15, 1, F_PCT, 0},
     {"TARGET", 0, 3, 1, 1, F_OPT, TARGET_OPT}, {"WANDER", 0, 100, 30, 1, F_PCT, 0},
     {"DIRECTION", 0, 2, 0, 1, F_OPT, DIR_OPT}, {"REVERSE", 0, 100, 0, 1, F_PCT, 0},
