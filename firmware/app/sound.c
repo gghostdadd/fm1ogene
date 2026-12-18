@@ -132,10 +132,15 @@ static struct {
     uint32_t rnd;                /* the grains' random numbers */
     int32_t hl[3];               /* each head's level now, Q15: it glides to LEVEL (or 0, muted) so nothing clicks */
     uint32_t kraw, kmask;        /* the keys as pressed; those pressed while HOME was held (no notes: they mute) */
-    int32_t sat_t, sat_k, sat_in;    /* SATURATE (tape_apply): the knee, its curve, the input's extra drive (Q8) */
+    int32_t sat_c, sat_t, sat_k, sat_in; /* SATURATE (tape_apply): the ceiling, the knee, the curve, the new input's
+                                      * drive (Q8) */
     int32_t wow_d;                   /* WOW: the wobble's depth, Q16 of the pitch at full swing */
     uint32_t wph1, wph2;             /* WOW: the slow wobble's and the flutter's phases */
     int32_t tone_q, tlp[2];          /* TONE: -32767 (dark) .. 32767 (bright); the low-pass's state, per side */
+    uint32_t lph[3], linc[3];        /* DRIFT: each head's LFO phase, its step a block (32 samples) */
+    int32_t lk[3], lrv[3], ltg[3];   /* WANDER: the glide's rate (Q16), the random value now, where it glides to */
+    int32_t dspan[3];                /* POS: the furthest the read point sways (DEPTH 100: half the loop), samples */
+    int32_t poff[3];                 /* POS: the read point's offset from the head now, Q12 */
     uint8_t peak[NPEAK];         /* the tape's level per 512 samples, 0..255 */
     volatile uint8_t stop_req;
 } eng;
@@ -201,11 +206,14 @@ static void grains_reset(void)   /* every grain gone, each head starts a new one
 
 static void tape_apply(void)     /* main loop, every frame: the TAPE page -> the ISR's form */
 {
-    int32_t s = tape[TP_SATURATE], r;
-    eng.sat_t = 32767 - 32767 * 3 * s / 400;           /* the knee: 0 dB at 0 .. -12 dB at 100 */
-    r = 32767 - eng.sat_t;                             /* it bends to full scale over 2r */
-    eng.sat_k = r ? (1 << 30) / (4 * r) : 0;
-    eng.sat_in = 256 + 256 * s / 100;                  /* new input driven up to 2x into it */
+    int32_t s = tape[TP_SATURATE], i;
+    uint32_t f = 65536u;                               /* 6^(s / 100), Q16: even steps in dB */
+    for (i = 0; i < s; i++)
+        f = (uint32_t)((uint64_t)f * 66721u >> 16);   /* (6^(1/100) = 1.01808; 64-bit: f x 66721 > 2^32) */
+    eng.sat_c = s ? (int32_t)(2147418112u / f) : 32767;   /* the ceiling: full scale / f (down to -15.6 dB) */
+    eng.sat_t = eng.sat_c / 2;                         /* the knee, 6 dB under it */
+    eng.sat_k = s ? (1 << 30) / (4 * (eng.sat_c - eng.sat_t)) : 0;   /* 0: off */
+    eng.sat_in = s ? (int32_t)(f >> 8) : 256;          /* the new input driven x f into it (Q8) */
     eng.wow_d = tape[TP_WOW] * 33;                     /* +-5 % at 100 */
     eng.tone_q = tape[TP_TONE] * 655;
 }
@@ -230,6 +238,13 @@ static void grains_apply(void)   /* main loop, every frame: the GRAINS / PLAYHEA
         g.reverse = (uint32_t)p[HP_REVERSE];
         g.fine = (uint32_t)(65536 + p[HP_FINE] * 38);                  /* cents: 2^(c / 1200) ~ 1 + c x 0.000578 */
         eng.gs[h] = g;
+    }
+    for (h = 0; h < 3u; h++) {                                         /* DRIFT */
+        uint32_t mhz = drift_mhz(head[h][HP_RATE]);
+        uint32_t inc = (uint32_t)((uint64_t)mhz * 3116544u / 1000u);   /* 2^32 / 1378.125 blocks a second, per Hz */
+        eng.linc[h] = inc;
+        eng.lk[h] = (int32_t)(inc >> 14 > 65535u ? 65535u : inc >> 14);   /* WANDER glides in ~1/4 of a cycle */
+        eng.dspan[h] = (int32_t)(eng.len / 2u * (uint32_t)head[h][HP_DEPTH] / 100u);
     }
     tape_apply();
 }
@@ -269,6 +284,26 @@ static void tape_mode(uint32_t q, uint32_t length_pc)    /* GLOBAL TAPE: 0 HI, 1
 
 static uint32_t tape_ms(void) { return (uint32_t)((uint64_t)eng.len * 1000u << eng.div_sh) / FS; }
 
+static inline uint32_t wrap_q(uint32_t c, int32_t off, uint32_t lq)   /* c + off round the loop (Q12) */
+{
+    int32_t e = (int32_t)c + off;            /* (|off| < half the loop: fits) */
+    return e < 0 ? (uint32_t)e + lq : (uint32_t)e >= lq ? (uint32_t)e - lq : (uint32_t)e;
+}
+
+static __attribute__((noinline)) int32_t drift(uint32_t h, uint32_t n)
+{                                            /* DRIFT: head h's LFO this block, -32767 .. 32767: a sine, WANDER of
+                                              * the way to a value gliding to a new random one each half cycle */
+    uint32_t ph0 = eng.lph[h], ph = ph0 + (eng.linc[h] * n >> 5);
+    int32_t w = head[h][HP_WANDER];
+    eng.lph[h] = ph;
+    if ((ph ^ ph0) >> 31) {                  /* half a cycle on: somewhere new to glide to */
+        uint32_t r = eng.rnd = eng.rnd * 1664525u + 1013904223u;
+        eng.ltg[h] = (int32_t)(r >> 16) - 32768;
+    }
+    eng.lrv[h] += (int32_t)((int64_t)(eng.ltg[h] - eng.lrv[h]) * eng.lk[h] >> 16);
+    return (SIN[ph >> 21] * (100 - w) + eng.lrv[h] * w) * 327 >> 15;   /* (/ 100: never past +-32767) */
+}
+
 static uint32_t tape_q16(uint32_t s)     /* tape sample s as Q16 of the loop (the screen) */
 {
     uint32_t l = eng.len ? eng.len : 1u;
@@ -299,7 +334,8 @@ static int grain_view(uint32_t h, uint32_t g, grain_view_t *v)   /* main loop: g
 
 static uint32_t head_q16(uint32_t h)        /* where a head is, Q16 of the loop (h 3: the record head) */
 {
-    uint32_t p = h < 3u ? eng.hp[h] >> 12 : eng.rp, l = eng.len ? eng.len : 1u;
+    uint32_t l = eng.len ? eng.len : 1u, p = h < 3u ? wrap_q(eng.hp[h], eng.poff[h], l << 12) >> 12 : eng.rp;
+                                             /* (a playhead: where it reads, DRIFT POS included) */
     return p >= l ? 0u : (uint32_t)((uint64_t)p * 65536u / l);
 }
 
@@ -515,18 +551,18 @@ static __attribute__((noinline)) void tone(int32_t *b, uint32_t n)
     }
 }
 
-static inline int32_t saturate(int32_t x)    /* SATURATE: straight below the knee, then bending smoothly to full
-                                             * scale (never louder: a loop with FEEDBACK < 100 still fades) */
+static inline int32_t saturate(int32_t x)    /* SATURATE: straight below the knee, then bending smoothly to the
+                                             * ceiling (never louder: a loop with FEEDBACK < 100 still fades) */
 {
     int32_t a = x < 0 ? -x : x, d = a - eng.sat_t;
     if (d <= 0)
         return x;
-    if (d >= 2 * (32767 - eng.sat_t))
-        a = 32767;
-    else                                     /* t + d - d^2 / 4r: slope 1 at the knee, 0 at full scale */
+    if (d >= 2 * (eng.sat_c - eng.sat_t))
+        a = eng.sat_c;
+    else                                     /* t + d - d^2 / 4r: slope 1 at the knee, 0 at the ceiling */
     {
         a = eng.sat_t + d - (int32_t)((uint64_t)((uint32_t)d * (uint32_t)d) * (uint32_t)eng.sat_k >> 30);
-        a = a > 32767 ? 32767 : a;           /* (rising and <= full scale at every SATURATE: checked) */
+        a = a > eng.sat_c ? eng.sat_c : a;   /* (rising and <= the ceiling at every SATURATE: checked) */
     }
     return x < 0 ? -a : a;
 }
@@ -619,13 +655,13 @@ static void snd_audio(int32_t *out, uint32_t n)
         if (eng.hp[0] >= lq || eng.hp[1] >= lq || eng.hp[2] >= lq)
             heads_wrap(lq);
         if (snd_rec) {                               /* the record head */
-            int32_t in_g = recp[RP_INPUT] * 327 * eng.sat_in >> 8, fb = tape[TP_FEEDBACK] * 327;
+            int32_t in_g = recp[RP_INPUT] * 327, fb = tape[TP_FEEDBACK] * 327;
             for (j = 0; j < n; j++) {
                 eng.in_acc += syn[j];
                 if (++eng.tick >> sh) {
                     uint32_t r = eng.rp;
                     int32_t old = tape_rd(r), x, ax, o;
-                    x = (eng.in_acc >> sh) * in_g >> 15;
+                    x = ((eng.in_acc >> sh) * in_g >> 15) * eng.sat_in >> 8;   /* (SATURATE drives it) */
                     o = old * fb;
                     x += (o + (o < 0 ? 32767 : 0)) >> 15;     /* towards zero: a frozen loop fades to silence */
                     if (eng.sat_k)
@@ -655,12 +691,32 @@ static void snd_audio(int32_t *out, uint32_t n)
             for (h = 0; h < 3u; h++) {
                 const gset_t *gs = &eng.gs[h];
                 uint32_t centre = eng.hp[h], g;
-                uint32_t scan = (((uint32_t)head[h][HP_SCAN] * 10486u >> 8) >> sh) * (uint32_t)wf >> 16;   /* x 4096/100 */
-                uint32_t pitch0 = ((uint32_t)head[h][HP_SPEED] * 10486u >> 8) >> sh;   /* a new grain's step */
-                uint32_t pitch = pitch0 * (uint32_t)wf >> 16;                       /* (WOW: per block) */
-                uint32_t gi[NGR];                    /* its grains' steps this block (WOW) */
-                uint32_t pan = (uint32_t)(head[h][HP_PAN] + 50);             /* 0 .. 100 */
+                int32_t d = head[h][HP_DEPTH], v = d ? drift(h, n) : 0, tg = head[h][HP_TARGET];
+                int32_t poff0 = eng.poff[h], dpoff, hwf = wf, dl = 32768;
+                int32_t ipan = head[h][HP_PAN] + 50;
+                uint32_t scan, pitch0, pitch, gi[NGR], pan;   /* (gi: its grains' steps this block: WOW, DRIFT) */
                 int32_t lvl = (snd_heads >> h & 1u) ? head[h][HP_LEVEL] * 327 : 0, gl, gr, next = eng.next[h];
+                if (tg == DT_SPEED)                  /* DRIFT: up to +-50 % of the pitch */
+                    hwf = (int32_t)((int64_t)wf * (65536 + ((v * d >> 4) * 655 >> 12)) >> 16);
+                {                                    /* POS: where the read point should be */
+                    int32_t want = tg == DT_POS ? (int32_t)((int64_t)v * eng.dspan[h] >> 15) * 4096 : 0;
+                    int32_t most = (int32_t)(n >> sh) << 12;   /* plain tape: it may not jump (a DEPTH
+                                                      * turn, TARGET away from POS): +-1x the speed at most */
+                    if (!gs->every)
+                        want = want > poff0 + most ? poff0 + most : want < poff0 - most ? poff0 - most : want;
+                    eng.poff[h] = want;
+                }
+                dpoff = (eng.poff[h] - poff0) >> 5;  /* (glides over the block) */
+                if (tg == DT_LEVEL)                  /* down to 1 - DEPTH at the bottom of its swing */
+                    dl = 32768 - ((d * (32767 - v) >> 3) * 41 >> 10);   /* (x 41 / 8192 ~ / 200) */
+                if (tg == DT_PAN) {
+                    ipan += v * d >> 16;             /* up to +-50 */
+                    ipan = ipan < 0 ? 0 : ipan > 100 ? 100 : ipan;
+                }
+                pan = (uint32_t)ipan;
+                scan = (((uint32_t)head[h][HP_SCAN] * 10486u >> 8) >> sh) * (uint32_t)hwf >> 16;   /* x 4096/100 */
+                pitch0 = ((uint32_t)head[h][HP_SPEED] * 10486u >> 8) >> sh;   /* a new grain's step */
+                pitch = pitch0 * (uint32_t)hwf >> 16;                         /* (WOW, DRIFT: per block) */
                 int32_t cur = eng.hl[h];
                 cur = lvl > cur + 1024 ? cur + 1024 : lvl < cur - 1024 ? cur - 1024 : lvl;   /* ~25 ms to glide */
                 eng.hl[h] = cur;
@@ -672,15 +728,16 @@ static void snd_audio(int32_t *out, uint32_t n)
                         eng.gr[h][g].len = 0;
                     continue;
                 }
-                lvl = cur * gs->gain >> 15;
+                lvl = (cur * gs->gain >> 15) * dl >> 15;
                 gl = SIN[(100u - pan) * 5243u >> 10] * lvl >> 15;        /* equal power: x 512 / 100 */
                 gr = SIN[pan * 5243u >> 10] * lvl >> 15;
                 if (!gs->every) {
                     for (g = 0; g < NGR; g++)
                         eng.gr[h][g].len = 0;
-                    for (j = 0; j < n; j++) {        /* read where the head is, interpolated */
-                        uint32_t a = centre >> 12, b = a + 1u >= eng.len ? 0u : a + 1u;
-                        int32_t s0 = tape_rd(a), x = s0 + ((tape_rd(b) - s0) * (int32_t)(centre & 4095u) >> 12);
+                    for (j = 0; j < n; j++) {        /* read where the head is (+ DRIFT POS), interpolated */
+                        uint32_t e = wrap_q(centre, poff0 += dpoff, lq);
+                        uint32_t a = e >> 12, b = a + 1u >= eng.len ? 0u : a + 1u;
+                        int32_t s0 = tape_rd(a), x = s0 + ((tape_rd(b) - s0) * (int32_t)(e & 4095u) >> 12);
                         hb[2u * j] += (x >> 2) * gl >> 13;
                         hb[2u * j + 1u] += (x >> 2) * gr >> 13;
                         centre = head_step(h, centre, scan, lq);
@@ -689,12 +746,12 @@ static void snd_audio(int32_t *out, uint32_t n)
                     continue;
                 }
                 for (g = 0; g < NGR; g++)
-                    gi[g] = (uint32_t)((uint64_t)eng.gr[h][g].inc * (uint32_t)wf >> 16);
+                    gi[g] = (uint32_t)((uint64_t)eng.gr[h][g].inc * (uint32_t)hwf >> 16);
                 for (j = 0; j < n; j++) {
                     int32_t acc = 0;
                     if (--next <= 0) {               /* a new grain where the head is now (WOW: from its start) */
-                        g = grain_start(h, centre, pitch0, lq);
-                        gi[g] = (uint32_t)((uint64_t)eng.gr[h][g].inc * (uint32_t)wf >> 16);
+                        g = grain_start(h, wrap_q(centre, eng.poff[h], lq), pitch0, lq);   /* (+ DRIFT POS) */
+                        gi[g] = (uint32_t)((uint64_t)eng.gr[h][g].inc * (uint32_t)hwf >> 16);
                         next += gs->every;
                     }
                     for (g = 0; g < NGR; g++) {

@@ -1234,9 +1234,25 @@ static void record_loop_a4(int16_t sat)                 /* a 1.4 s loop (LENGTH 
     host_midi(0x80, 69, 0);
 }
 
+static void tape_harmonics(double *h3, double *db)      /* the loop's A4: its 3rd harmonic / fundamental, its level */
+{
+    uint32_t i, n = 8192u;
+    double f = 440.0 / (double)((uint32_t)FS >> eng.div_sh), r1 = 0, i1 = 0, r3 = 0, i3 = 0, e = 0;
+    for (i = 0; i < n; i++) {
+        double x = tape_rd(1000u + i), w = 0.5 - 0.5 * cos(2.0 * 3.14159265358979 * i / n);   /* (Hann) */
+        r1 += w * x * cos(2.0 * 3.14159265358979 * f * i);
+        i1 += w * x * sin(2.0 * 3.14159265358979 * f * i);
+        r3 += w * x * cos(6.0 * 3.14159265358979 * f * i);
+        i3 += w * x * sin(6.0 * 3.14159265358979 * f * i);
+        e += x * x;
+    }
+    *h3 = sqrt(r3 * r3 + i3 * i3) / sqrt(r1 * r1 + i1 * i1);
+    *db = 10.0 * log10(e / n + 1e-9);
+}
+
 static void tape_colour(void)                           /* milestone 4: SATURATE, WOW, TONE */
 {
-    int32_t x, prev, k, p0, p1, q0, lo_pk, hi_pk;
+    int32_t x, prev, k, p0, p1, lo_pk, hi_pk;
     uint32_t i, ok = 1, w;
     double f, fmin = 1e9, fmax = 0.0;
     reset_ui();
@@ -1250,31 +1266,51 @@ static void tape_colour(void)                           /* milestone 4: SATURATE
 
     tape[TP_SATURATE] = 100;                            /* SATURATE: the curve itself */
     tape_apply();
-    for (x = 0, prev = -1; x <= 70000; x += 7) {
-        k = saturate(x);
-        ok &= k >= prev && k <= x && k <= 32767 && saturate(-x) == -k;
-        prev = k;
+    for (k = 1; k <= 100; k++) {                        /* every setting: the curve never louder, rising, symmetric,
+                                                         * at most its ceiling */
+        tape[TP_SATURATE] = (int16_t)k;
+        tape_apply();
+        for (x = 0, prev = -1; x <= 400000; x += 13) {
+            int32_t y = saturate(x);
+            ok &= y >= prev && y <= x && y <= eng.sat_c && saturate(-x) == -y;
+            prev = y;
+        }
     }
-    check("SATURATE 100: never louder, rising, symmetric, at most full scale", ok);
-    check("SATURATE 100: straight below its knee (-12 dB: 8192), full scale from 57342",
-          eng.sat_t == 8192 && saturate(8000) == 8000 && saturate(8192) == 8192 && saturate(65534) == 32767 &&
-              saturate(57342) == 32767 && saturate(50000) < 32767);
-    check("SATURATE 100: smooth at the knee (slope ~1 just past it)", saturate(8192 + 100) >= 8192 + 99);
-    check("SATURATE 100: 0 dB in -> about -1.8 dB out (the bend)", saturate(32767) > 26000 && saturate(32767) < 27500);
+    check("SATURATE 1-100: never louder, rising, symmetric, at most its ceiling", ok);
+    tape[TP_SATURATE] = 100;
+    tape_apply();
+    check("SATURATE 100: ceiling full scale / 6 (5461), knee 6 dB under it, the input x6",
+          eng.sat_c == 5461 && eng.sat_t == 2730 && eng.sat_in > 1530 && eng.sat_in < 1540);
+    check("SATURATE 100: straight below its knee, at the ceiling from twice past it",
+          saturate(2700) == 2700 && saturate(2730) == 2730 && saturate(2730 + 2 * 2731) == 5461 &&
+              saturate(9000) == 5461 && saturate(6000) > 4900 && saturate(6000) < 5200);
+    check("SATURATE 100: smooth at the knee (slope ~1 just past it)", saturate(2730 + 50) >= 2730 + 48);
+    tape[TP_SATURATE] = 50;
+    tape_apply();
+    check("SATURATE 50: half way in dB (ceiling 13377 = full / 2.45, input x2.45)",
+          abs(eng.sat_c - 13377) < 20 && eng.sat_in > 620 && eng.sat_in < 632);
     tape[TP_SATURATE] = 0;
     tape_apply();
     check("SATURATE 0: off (no curve at all)", eng.sat_k == 0 && eng.sat_in == 256);
 
-    record_loop_a4(0);                                  /* the same loop at SATURATE 0 and 100 */
-    for (q0 = 0, i = 0; i < eng.len; i++)
-        q0 = abs(tape_rd(i)) > q0 ? abs(tape_rd(i)) : q0;
-    record_loop_a4(100);                                /* a loud loop (driven 2x in: past the knee), frozen with
-                                                         * FEEDBACK 95 and SATURATE 100 */
-    for (p0 = 0, i = 0; i < eng.len; i++)
+    {                                                   /* one note recorded at SATURATE 0, 25, 50, 100: */
+        static const int16_t SETS[4] = {0, 25, 50, 100};
+        double h3[4], db[4];
+        for (k = 0; k < 4; k++) {
+            record_loop_a4(SETS[k]);
+            tape_harmonics(&h3[k], &db[k]);
+            printf("   (SATURATE %3d: level %+.1f dB, 3rd harmonic %.1f %%)\n", SETS[k], db[k] - db[0], 100.0 * h3[k]);
+        }
+        check("SATURATE 0: the note as PAD makes it (its own 3rd harmonic < 4 %)", h3[0] < 0.04);
+        check("SATURATE 50: clearly driven (3rd harmonic > 6 %, over 2.5x clean)", h3[2] > 0.06 && h3[2] > 2.5 * h3[0]);
+        check("SATURATE 100: crushed (3rd harmonic > 25 %)", h3[3] > 0.25);
+        check("SATURATE: rising with the knob", h3[1] <= h3[2] && h3[2] < h3[3]);
+        check("SATURATE: the level stays within -4 .. +7 dB of clean", db[1] - db[0] > -4.0 && db[1] - db[0] < 7.0 &&
+                                                                         db[2] - db[0] > -4.0 && db[2] - db[0] < 7.0 &&
+                                                                         db[3] - db[0] > -4.0 && db[3] - db[0] < 7.0);
+    }
+    for (p0 = 0, i = 0; i < eng.len; i++)               /* the SATURATE 100 loop, frozen with FEEDBACK 95 */
         p0 = abs(tape_rd(i)) > p0 ? abs(tape_rd(i)) : p0;
-    check("SATURATE 100: the input driven 2x and bent past the knee (below 2x the plain recording's peak)",
-          p0 > q0 * 3 / 2 && p0 < 2 * q0 - 200);
-    printf("   (recorded peak: SATURATE 0 %d, 100 %d)\n", q0, p0);
     snd_rec = 1;
     tape[TP_SATURATE] = 100;
     recp[RP_INPUT] = 0;
@@ -1285,8 +1321,7 @@ static void tape_colour(void)                           /* milestone 4: SATURATE
     render(SEC * 3u);                                  /* two passes or more round a 1.4 s loop */
     for (p1 = 0, i = 0; i < eng.len; i++)
         p1 = abs(tape_rd(i)) > p1 ? abs(tape_rd(i)) : p1;
-    check("SATURATE 100: the loud loop recorded past the knee, and frozen with FEEDBACK 95 it still fades",
-          p0 > 12000 && p0 <= 32767 && p1 < p0 * 95 / 100);
+    check("SATURATE 100: the crushed loop, frozen with FEEDBACK 95, still fades", p0 > 4000 && p1 < p0 * 95 / 100);
     printf("   (frozen loop peak %d -> %d)\n", p0, p1);
     snd_rec = 0;
     tape[TP_SATURATE] = 0;
@@ -1385,6 +1420,215 @@ static void tape_colour(void)                           /* milestone 4: SATURATE
     reset_ui();
 }
 
+static int32_t side_peak(uint32_t frames_n, uint32_t side)
+{
+    uint32_t i;
+    int32_t pk = 0;
+    for (i = 0; i < frames_n; i++)
+        pk = abs(buf[2u * i + side]) > pk ? abs(buf[2u * i + side]) : pk;
+    return pk;
+}
+
+static void drift_tests(void)                           /* milestone 5: an LFO per playhead */
+{
+    char b[16];
+    uint32_t i, ups = 0, w, moved = 0, last;
+    int32_t gmin = 0x7FFFFFFF, gmax = -1, v, prev, vmin = 99999, vmax = -99999, maxstep = 0, pmin, pmax, lo, hi, l0 = 0, r0 = 0;
+    double f, fmin = 1e9, fmax = 0.0;
+    reset_ui();
+    check("DRIFT starts off on every head (DEPTH 0)", head[0][HP_DEPTH] == 0 && head[1][HP_DEPTH] == 0 &&
+                                                         head[2][HP_DEPTH] == 0);
+    check("RATE: 20 mHz at 0, 10 Hz at 100, even steps between", drift_mhz(0) == 20u && drift_mhz(100) > 9950u &&
+                                                                     drift_mhz(100) < 10050u && drift_mhz(50) > 440u &&
+                                                                     drift_mhz(50) < 455u);
+    fmt_value(b, &HEAD_DEF[HP_RATE], 0);
+    check("RATE shown in Hz: 0.02HZ", str_eq(b, "0.02HZ"));
+    fmt_value(b, &HEAD_DEF[HP_RATE], 40);
+    check("RATE 40 (the start): 0.24HZ", str_eq(b, "0.24HZ"));
+    fmt_value(b, &HEAD_DEF[HP_RATE], 70);
+    check("RATE 70: 1.6HZ", str_eq(b, "1.6HZ"));
+    fmt_value(b, &HEAD_DEF[HP_RATE], 100);
+    check("RATE 100: 10HZ", str_eq(b, "10HZ"));
+    {                                                   /* every RATE drawn whole in the large face (a missing
+                                                         * glyph draws nothing) */
+        int32_t r, whole = 1;           /* (glyph_at, as boot checks APP_NAME) */
+        for (r = 0; r <= 100; r++) {
+            uint32_t k, n;
+            fmt_value(b, &HEAD_DEF[HP_RATE], r);
+            n = str_len(b);
+            for (k = 0; k < n; k++)
+                whole &= glyph_at(&AF_L, (uint8_t)b[k]) >= 0;
+        }
+        check("every RATE (0.02HZ .. 10HZ) has all its letters in the large face (Z included)", whole);
+    }
+    select_head(H_P1);
+    press(B_LFO);
+    detents(EN_K2, 1, 20);
+    detents(EN_K3, 1, 1);
+    check("LFO page: DEPTH and TARGET turn (POS -> LEVEL)", head[0][HP_DEPTH] == 20 && head[0][HP_TARGET] == DT_LEVEL);
+    host_png("build/shots/drift_page.png");
+
+    head[0][HP_RATE] = 63;                              /* ~1 Hz, WANDER 0: a sine */
+    head[0][HP_WANDER] = 0;
+    head[0][HP_DEPTH] = 100;
+    grains_apply();
+    eng.lph[0] = 0;
+    prev = drift(0, CTL);
+    for (i = 0; i < 4134u; i++) {                       /* 3 s of blocks */
+        v = drift(0, CTL);
+        ups += prev < 0 && v >= 0;
+        vmin = v < vmin ? v : vmin;
+        vmax = v > vmax ? v : vmax;
+        maxstep = abs(v - prev) > maxstep ? abs(v - prev) : maxstep;
+        prev = v;
+    }
+    check("RATE 63: ~1 Hz (3 cycles in 3 s), a full swing", ups == 3u && vmin < -32000 && vmax > 32000);
+    v = drift(0, CTL);
+    check("WANDER 0: a pure sine of the phase", abs(v - (SIN[eng.lph[0] >> 21] * 100 * 327 >> 15)) < 2);
+    head[0][HP_WANDER] = 100;
+    grains_apply();
+    vmin = 99999;
+    vmax = -99999;
+    maxstep = 0;
+    prev = drift(0, CTL);
+    ups = 0;
+    for (i = 0; i < 20u * 1378u; i++) {                 /* 20 s */
+        v = drift(0, CTL);
+        ups += prev < 0 && v >= 0;
+        vmin = v < vmin ? v : vmin;
+        vmax = v > vmax ? v : vmax;
+        maxstep = abs(v - prev) > maxstep ? abs(v - prev) : maxstep;
+        prev = v;
+    }
+    check("WANDER 100: smooth (under 1 % of the swing a block) ..", maxstep < 650);
+    check(".. wandering over most of the range, not a sine's rhythm", vmin < -20000 && vmax > 20000 && ups != 20u);
+    printf("   (WANDER 100: %d .. %d, largest step %d, %u rises in 20 cycles)\n", vmin, vmax, maxstep, ups);
+
+    record_loop_a4(0);                                  /* SPEED: plain tape, 440 Hz, DEPTH 20 at ~1 Hz */
+    play_from(0);
+    tape_like = 0;
+    head[0][HP_DENS] = 0;
+    head[0][HP_TARGET] = DT_SPEED;
+    head[0][HP_DEPTH] = 20;
+    head[0][HP_WANDER] = 0;
+    head[0][HP_RATE] = 63;
+    for (w = 0; w < 30u; w++) {
+        render(SEC / 20u);
+        f = pitch(buf, SEC / 20u);
+        fmin = f < fmin ? f : fmin;
+        fmax = f > fmax ? f : fmax;
+    }
+    check("TARGET SPEED, DEPTH 20: the pitch swings about +-10 %", fmin > 370.0 && fmin < 410.0 && fmax > 470.0 &&
+                                                                    fmax < 510.0);
+    printf("   (SPEED drift: %.1f .. %.1f Hz)\n", fmin, fmax);
+
+    head[0][HP_TARGET] = DT_POS;                        /* POS: the read point sways, the head stays (SCAN 0) */
+    head[0][HP_DENS] = 2;
+    head[0][HP_SCAN] = 0;
+    head[0][HP_DEPTH] = 50;
+    head[0][HP_RATE] = 40;
+    eng.hp[0] = (eng.len / 2u) << 12;
+    grains_apply();                                     /* (before any audio: DENSITY 2 now) */
+    pmin = 0x7FFFFFFF;
+    pmax = -0x7FFFFFFF;
+    ui.play = 1;
+    last = ui.pos[0];
+    for (w = 0; w < 300u; w++) {                        /* ~5 s: over a whole 0.24 Hz cycle */
+        frames(1);
+        pmin = eng.poff[0] < pmin ? eng.poff[0] : pmin;
+        pmax = eng.poff[0] > pmax ? eng.poff[0] : pmax;
+        moved += ui.pos[0] != last;
+        last = ui.pos[0];
+        for (i = 0; i < NGR; i++)                       /* where its grains play (SPRAY 10: near the read point) */
+            if (eng.gr[0][i].len) {
+                int32_t gp = (int32_t)(eng.gr[0][i].pos >> 12);
+                gmin = gp < gmin ? gp : gmin;
+                gmax = gp > gmax ? gp : gmax;
+            }
+    }
+    check("TARGET POS, DEPTH 50: the read point sways a quarter of the loop each way",
+          pmax >> 12 > (int32_t)eng.len / 4 - 200 && pmax >> 12 <= (int32_t)eng.len / 4 &&
+              pmin >> 12 < -(int32_t)eng.len / 4 + 200 && eng.hp[0] == (eng.len / 2u) << 12);
+    check(".. and the head is drawn where it reads (it moves on screen, SCAN 0)", moved > 100u);
+    check(".. and its grains play where it reads (spread over 40 % of the loop, SPRAY only 10)",
+          gmax - gmin > (int32_t)eng.len * 4 / 10);
+    record_loop_a4(0);                                  /* (the whole loop A4 again) */
+    play_from(0);
+    tape_like = 0;
+    head[0][HP_TARGET] = DT_LEVEL;                      /* LEVEL: tremolo */
+    head[0][HP_WANDER] = 0;                             /* (the recording reset every head's values) */
+    head[0][HP_SCAN] = 100;
+    head[0][HP_DEPTH] = 100;
+    head[0][HP_RATE] = 63;
+    lo = 99999;
+    hi = 0;
+    for (w = 0; w < 40u; w++) {
+        render(SEC / 40u);
+        v = peak(buf, SEC / 40u);
+        lo = v < lo ? v : lo;
+        hi = v > hi ? v : hi;
+    }
+    check("TARGET LEVEL, DEPTH 100: down to silence and back", lo < hi / 10 && hi > 3000);
+    head[0][HP_DEPTH] = 50;
+    lo = 99999;
+    hi = 0;
+    for (w = 0; w < 40u; w++) {
+        render(SEC / 40u);
+        v = peak(buf, SEC / 40u);
+        lo = v < lo ? v : lo;
+        hi = v > hi ? v : hi;
+    }
+    check("TARGET LEVEL, DEPTH 50: down to about half", lo > hi * 4 / 10 && lo < hi * 65 / 100);
+    printf("   (LEVEL drift 50: %d .. %d)\n", lo, hi);
+
+    head[0][HP_TARGET] = DT_PAN;                        /* PAN: left and right in turn */
+    head[0][HP_DEPTH] = 100;
+    for (w = 0; w < 40u; w++) {
+        render(SEC / 40u);
+        lo = side_peak(SEC / 40u, 0);
+        hi = side_peak(SEC / 40u, 1);
+        l0 += lo > hi * 4;                              /* (windows well to the left) */
+        r0 += hi > lo * 4;
+    }
+    printf("   (PAN drift: %d windows left, %d right)\n", l0, r0);
+    check("TARGET PAN, DEPTH 100: well to the left and well to the right in turn", l0 > 3 && r0 > 3);
+    check("DRIFT on playhead 1 leaves the others alone", eng.poff[1] == 0 && eng.poff[2] == 0 && eng.lph[1] == 0u);
+    record_a4(1);                                       /* plain tape read through a sway, inside a recording with no
+                                                         * seam (its own edges are steps of their own) */
+    rp_keep = eng.rp;
+    play_from(0);
+    tape_like = 0;
+    head[0][HP_DENS] = 0;
+    head[0][HP_TARGET] = DT_POS;
+    head[0][HP_DEPTH] = 3;                              /* +-4608 samples, slowly: within +-31 % of the speed */
+    head[0][HP_RATE] = 40;
+    head[0][HP_WANDER] = 0;
+    eng.hp[0] = (rp_keep / 4u) << 12;
+    grains_apply();
+    render(SEC / 4u);                                   /* (the read point back from the last test's sway) */
+    render(SEC / 2u);
+    printf("   (POS drift on plain tape: largest step %d, peak %d)\n", max_step(buf, SEC / 2u), peak(buf, SEC / 2u));
+    check("POS drift on plain tape: smooth (largest step under a quarter of the peak)",
+          max_step(buf, SEC / 2u) < peak(buf, SEC / 2u) / 4 && peak(buf, SEC / 2u) > 2000);
+    eng.hp[0] = (rp_keep / 4u) << 12;                   /* (inside the recording again) */
+    head[0][HP_DEPTH] = 20;                             /* a big DEPTH turn at once: the read point may not jump */
+    render(SEC / 8u);
+    check("POS drift on plain tape: a sudden DEPTH change makes no click (a swoop of at most 2x speed)",
+          max_step(buf, SEC / 8u) < peak(buf, SEC / 8u) / 2 && peak(buf, SEC / 8u) > 2000);
+    eng.hp[0] = (rp_keep / 4u) << 12;
+    head[0][HP_TARGET] = DT_LEVEL;                      /* .. nor TARGET away from POS */
+    render(SEC / 8u);
+    check("POS drift on plain tape: TARGET away from POS makes no click",
+          max_step(buf, SEC / 8u) < peak(buf, SEC / 8u) / 2 && peak(buf, SEC / 8u) > 2000);
+
+    head[0][HP_DEPTH] = 0;
+    render(SEC / 8u);
+    check("DEPTH 0: no offset left behind", eng.poff[0] == 0);
+    snd_play = 0;
+    ui.play = 0;
+    reset_ui();
+}
+
 int main(void)
 {
     if (system("mkdir -p build/shots"))
@@ -1402,6 +1646,7 @@ int main(void)
     tape_mode_off();
     grain_screen();
     tape_colour();
+    drift_tests();
     puts(failed ? "APP TEST FAILED" : "app test passed");
     return failed ? 1 : 0;
 }

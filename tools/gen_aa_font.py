@@ -46,7 +46,7 @@ HUFF = [("M", "L")]
 # L (28 px) is a sparse face for big titles and values: the space as its range and these as extras, no lowercase.
 # Add a character here when the app draws it in L (each costs ~150 B of flash); tests/app_test.c checks that the
 # app's name is covered (a missing glyph draws nothing)
-L_CHARS = " #+-./0123456789ABCDEFGHIJKLMNOPQRSTUVWXY"
+L_CHARS = " #+-./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"   # (Z: DRIFT RATE in HZ)
 
 
 def preset(name):

@@ -6,7 +6,8 @@
 
 enum { H_P1, H_P2, H_P3, H_REC, NHEAD };                      /* SELECT: the three playheads, then the record head */
 enum { PG_HEAD, PG_GRAIN, PG_DRIFT, PG_HEAD2, PG_TAPE, PG_GLOBAL, PG_SYN1, PG_SYN2, NPG }; /* EDIT ENV LFO EDIT FX GLO SEQ SEQ */
-enum { F_NUM, F_PCT, F_SPEED, F_PAN, F_OPT, F_MS, F_SIGNED, F_CH, F_ACT, F_TIME, F_SCAN };
+enum { F_NUM, F_PCT, F_SPEED, F_PAN, F_OPT, F_MS, F_SIGNED, F_CH, F_ACT, F_TIME, F_SCAN, F_HZ };
+enum { DT_SPEED, DT_POS, DT_LEVEL, DT_PAN };                    /* DRIFT's TARGET */
 enum { SP_ATTACK, SP_RELEASE, SP_BRIGHT, SP_COLOUR, SP_DECAY, SP_SUSTAIN, SP_NOISE, SP_DETUNE, NSP }; /* SYNTH 1, 2 */
 enum { SN_OCT, SN_FIFTH, SN_FREE, NSNAP };                     /* SCL: how SPEED snaps */
 enum { HP_SPEED, HP_SCAN, HP_LEVEL, HP_PAN, HP_SIZE, HP_SPRAY, HP_SHAPE, HP_DENS,
@@ -72,7 +73,7 @@ static const pdef_t HEAD_DEF[NHP] = {
     {"LEVEL", 0, 100, 70, 1, F_PCT, 0},       {"PAN", -50, 50, 0, 1, F_PAN, 0},
     {"SIZE", 20, 800, 200, 1, F_TIME, 0},      {"SPRAY", 0, 100, 10, 1, F_PCT, 0},
     {"SHAPE", 0, 100, 40, 1, F_PCT, 0},       {"DENSITY", 0, 4, 0, 1, F_OPT, DENS_OPT},
-    {"RATE", 0, 100, 20, 1, F_PCT, 0},        {"DEPTH", 0, 100, 15, 1, F_PCT, 0},
+    {"RATE", 0, 100, 40, 1, F_HZ, 0},         {"DEPTH", 0, 100, 0, 1, F_PCT, 0},
     {"TARGET", 0, 3, 1, 1, F_OPT, TARGET_OPT}, {"WANDER", 0, 100, 30, 1, F_PCT, 0},
     {"DIRECTION", 0, 2, 0, 1, F_OPT, DIR_OPT}, {"REVERSE", 0, 100, 0, 1, F_PCT, 0},
     {"JITTER", 0, 100, 0, 1, F_PCT, 0},       {"FINE", -50, 50, 0, 1, F_SIGNED, 0},
@@ -128,6 +129,15 @@ static int16_t snap_speed(int32_t v, uint32_t mode)         /* the nearest step 
         if ((v > l[i] ? v - l[i] : l[i] - v) < (v > l[best] ? v - l[best] : l[best] - v))
             best = i;
     return l[best];
+}
+
+static uint32_t drift_mhz(int32_t r)      /* DRIFT RATE 0..100 -> 20 mHz .. 10 Hz, in even steps (500^(r/100)) */
+{
+    uint32_t f = 65536u * 20u;             /* Q16 mHz */
+    int32_t i;
+    for (i = 0; i < r; i++)
+        f = (uint32_t)((uint64_t)f * 69739u >> 16);   /* (500^(1/100) = 1.06413) */
+    return (f + 32768u) >> 16;
 }
 
 static int16_t scan_turn(int32_t v, int32_t steps)          /* SCAN: from 0 (frozen), finer when slow */

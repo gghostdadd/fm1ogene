@@ -141,6 +141,26 @@ static void fmt_value(char *b, const pdef_t *d, int32_t v)
     case F_OPT:
         str_cpy(b, d->opts[v - d->lo], 16);
         break;
+    case F_HZ:                                   /* 0.02HZ .. 0.99HZ, 1.0HZ .. 9.9HZ, 10HZ */
+    {
+        uint32_t m = drift_mhz(v);
+        if (m < 995u) {
+            m = (m + 5u) / 10u;
+            str_cpy(b, "0.", 16);
+            b[2] = (char)('0' + m / 10u);
+            b[3] = (char)('0' + m % 10u);
+            b[4] = 0;
+        } else if (m < 9950u) {
+            m = (m + 50u) / 100u;
+            num(b, (int32_t)(m / 10u));
+            cat(b, ".", 16);
+            b[str_len(b) + 1] = 0;
+            b[str_len(b)] = (char)('0' + m % 10u);
+        } else
+            num(b, (int32_t)((m + 500u) / 1000u));
+        cat(b, "HZ", 16);
+        break;
+    }
     case F_MS:
         num(b, v);
         break;

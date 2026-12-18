@@ -89,12 +89,17 @@ The platform's start-up and recovery screens stay as they are.
   (wrapping round the loop), REVERSE % of them backwards, JITTER % of half an octave of random pitch each, FINE
   ±50 cents. DENSITY OFF: no grains, the head reads the tape where it is, travelling at SPEED (SCAN unused).
   DIRECTION FWD / REV / PING-PONG, LEVEL (glides ~25 ms), PAN;
-  DRIFT: an LFO with RATE, DEPTH, TARGET (speed, position, level, pan) and WANDER (smooth randomness). Reading
-  interpolates (linear in v1).
+  DRIFT (LFO), one per playhead, off by default (DEPTH 0): RATE 0.02–10 Hz (even steps, shown in Hz), DEPTH 0–100 %,
+  TARGET SPEED (±50 % of the pitch at 100, grains and tape), POS (the read point sways up to half the loop either
+  way at 100; grains start there, plain tape may move at most ±1× its speed so DEPTH turns never click; the head is
+  drawn where it reads), LEVEL (tremolo down to 1 − DEPTH) or PAN (±50); WANDER 0–100 % blends the sine towards a
+  value gliding to a new random one each half cycle. Reading interpolates (linear in v1).
 - **Tape colour (FX), all neutral (0) by default:**
-  - SATURATE 0–100 %: on writing to the tape, straight up to a knee (0 dB at 0 down to −12 dB at 100) and then
-    bending smoothly to full scale; the new input is also driven up to 2× into it. Never louder than what goes in,
-    and the FEEDBACK path is not driven, so a frozen loop still fades.
+  - SATURATE 0–100 %: tape drive on writing. The new input is driven up to 6× into a curve whose ceiling falls to
+    full scale / 6 (−15.6 dB), both in even steps of dB; the curve is straight up to a knee 6 dB under the ceiling and
+    bends smoothly into it. One held note: about 8 % 3rd harmonic at 50, 32 % at 100, the level within −4 .. +7 dB
+    of clean. The curve is never louder than what goes in and the FEEDBACK path is not driven, so a frozen loop still
+    fades (re-saturated on every pass).
   - WOW 0–100 %: every head's pitch (grains and plain tape) wobbles, 0.8 × a 0.7 Hz swing + 0.2 × a 5.2 Hz flutter,
     up to ±5 % at 100.
   - TONE −50..+50: a tilt at ~800 Hz on the playheads' sum (not the dry synth). Dark takes away highs, bright takes
