@@ -42,10 +42,14 @@ static int has_colour(uint32_t y0, uint32_t y1, uint16_t c)
     return 0;
 }
 
-static void frames(uint32_t n)
+static int32_t fbuf[2u * 704u];
+
+static void frames(uint32_t n)                          /* main-loop frames, each with its 16 ms of audio */
 {
-    while (n--)
+    while (n--) {
+        host_render(fbuf, 704);
         host_frame();
+    }
 }
 
 static void press(uint32_t b)                           /* a button pressed and let go */
@@ -231,10 +235,10 @@ static void controls(void)
     check("RECORD FEEDBACK is the TAPE page's FEEDBACK",
           tape[TP_FEEDBACK] == 60 && pval(H_REC, PG_HEAD, RP_FEEDBACK) == &tape[TP_FEEDBACK]);
     detents(EN_K4, 1, 1);
-    check("CLEAR turned: said (it works in 1b)", str_eq(hint_text(), "TAPE CLEARED (1B)"));
+    check("CLEAR turned: the tape cleared, said", str_eq(hint_text(), "TAPE CLEARED"));
     press(B_GLO);
     detents(EN_K2, -1, 30);
-    check("GLOBAL VOLUME: 50, the sound follows", glob[GP_VOLUME] == 50 && snd_vol == 50);
+    check("GLOBAL VOLUME: 50", glob[GP_VOLUME] == 50);
     detents(EN_K4, 1, 20);
     check("MIDI CH: 16 at most", glob[GP_MIDICH] == 16);
     detents(EN_ALGO, 1, 9);
@@ -283,7 +287,7 @@ static void controls(void)
     check("OCT- and OCT+ together: nothing (the recovery gesture)", ui.oct == 2 || ui.oct == 1);
     host_adc[FM1_ADC_MASTER] = 1023;
     frames(1);
-    check("the MASTER pot turned up: VOLUME 100", glob[GP_VOLUME] == 100 && snd_vol == 100);
+    check("the MASTER pot turned up: VOLUME 100", glob[GP_VOLUME] == 100);
     host_adc[FM1_ADC_MASTER] = 1020;
     glob[GP_VOLUME] = 40;
     frames(1);
@@ -296,8 +300,9 @@ static void controls(void)
 }
 
 /* ---------------------------------------------------------------- sound --- */
-#define SECS 1u
-static int32_t buf[2u * FS * SECS];
+#define SEC (FS / CTL * CTL)                            /* about a second, whole blocks */
+#define BUF_SECS 4u
+static int32_t buf[2u * BUF_SECS * SEC];
 
 static double pitch(const int32_t *b, uint32_t frames)   /* rising zero crossings per second, left channel */
 {
@@ -321,7 +326,7 @@ static int32_t peak(const int32_t *b, uint32_t frames)
     return m;
 }
 
-static int32_t max_step(const int32_t *b, uint32_t frames)   /* the largest jump between two samples: a click */
+static int32_t max_step(const int32_t *b, uint32_t frames)   /* the largest jump between two samples */
 {
     int32_t m = 0;
     uint32_t i;
@@ -330,79 +335,323 @@ static int32_t max_step(const int32_t *b, uint32_t frames)   /* the largest jump
     return m;
 }
 
-static int same_lr(const int32_t *b, uint32_t frames)
+static uint32_t voices_on(void)
 {
-    uint32_t i;
-    for (i = 0; i < frames; i++)
-        if (b[2u * i] != b[2u * i + 1u])
-            return 0;
-    return 1;
+    uint32_t i, n = 0;
+    for (i = 0; i < NV; i++)
+        n += eng.v[i].st != E_OFF;
+    return n;
 }
 
-static void sound(void)
+static void render(uint32_t frames_n)                   /* into buf (at most BUF_SECS) */
 {
-    double f;
+    if (frames_n > BUF_SECS * SEC) {
+        check("render: fits buf", 0);
+        frames_n = BUF_SECS * SEC;
+    }
+    host_render(buf, frames_n / CTL * CTL);
+}
+
+static void snd_reset(uint32_t preset)                  /* silence, an empty MID tape, dry only at full level */
+{
     uint32_t pkt;
-    snd_vol = 100;
+    fm1_in.notes = 0;
+    app_audio_stop();
+    render(64);
+    while (host_midi_out(&pkt))
+        ;
+    data_defaults();
+    glob[GP_VOLUME] = 100;
+    glob[GP_DRY] = 100;
+    snd_play = snd_rec = snd_hold = 0;
     snd_oct = 0;
-    host_render(buf, 1024);
+    snd_preset = (uint8_t)preset;
+    tape_mode(1, 100);
+    render(64);
+}
+
+static void synth(void)
+{
+    char t[96];
+    uint32_t p, pkt;
+    snd_reset(0);
+    render(1024);
     check("silence with nothing held", peak(buf, 1024) == 0);
 
-    fm1_in.notes = 1u;                                  /* key 0: F3, 174.61 Hz */
-    host_render(buf, FS / CTL * CTL);
-    f = pitch(buf, FS / CTL * CTL);
-    check("key F3: 174.6 Hz (+-0.5)", fabs(f - 174.61) < 0.5);
-    check("key F3: peak below the AMP ceiling, above -20 dB", peak(buf, FS / CTL * CTL) <= AMP && peak(buf, FS / CTL * CTL) > 3000);
-    check("key F3: the attack ramps (no click)", max_step(buf, 2048) < 600);
-    check("mono: left = right", same_lr(buf, FS / CTL * CTL));
-    fm1_in.notes = 1u | 1u << 12;                       /* F3 and F4 held: the lowest plays */
-    host_render(buf, 8192);
-    check("two keys: the lowest plays", fabs(pitch(buf + 2u * 4096u, 4096) - 174.61) < 2.0);
+    fm1_in.notes = 1u;                                  /* key 0: F3, 174.61 Hz (PAD) */
+    render(2u * SEC);
+    check("key F3 (PAD): 174.6 Hz (+-1 %)", fabs(pitch(buf + 2u * SEC, SEC) - 174.61) < 1.75);
+    check("key F3: mono, left = right", buf[2u * 30000u] == buf[2u * 30000u + 1u]);
     fm1_in.notes = 0;
-    host_render(buf, 1024);
-    check("released: silent within 1024 frames, no click", peak(buf + 2u * 512u, 512) == 0 && max_step(buf, 1024) < 600);
+    render(2u * SEC);                                   /* PAD's release: ~1.8 s */
+    render(2u * SEC);
+    check("released: the tail ends in exact silence", peak(buf + 2u * SEC, SEC) == 0 && voices_on() == 0u);
 
-    snd_oct = 1;                                        /* OCT+ */
+    for (p = 0; p < NPRESET; p++) {                     /* every preset: a level, a soft start, silence after */
+        int32_t pk, first;
+        snd_reset(p);
+        fm1_in.notes = 1u << 7;                         /* C4 */
+        render(SEC);
+        first = peak(buf, 16);
+        pk = peak(buf, SEC);
+        fm1_in.notes = 0;
+        render(3u * SEC);
+        render(SEC);
+        snprintf(t, sizeof t, "preset %s: sounds (peak %d), starts softly, ends silent", PRESET_NAME[p], (int)pk);
+        check(t, pk > 2500 && pk <= 32767 && first < 2500 && peak(buf, SEC) == 0);
+    }
+
+    snd_reset(7);                                       /* SUB: the modulator an octave down colours, C4 stays */
+    fm1_in.notes = 1u << 7;
+    render(SEC);
+    check("SUB: the key's pitch (C4, 261.6 Hz +-1 %)", fabs(pitch(buf + SEC, SEC / 2u) - 261.63) < 2.62);
+
+    snd_reset(0);                                       /* five keys: 4 voices, the oldest stolen */
     fm1_in.notes = 1u;
-    host_render(buf, FS / CTL * CTL);
-    check("OCT +1: key F3 plays F4, 349.2 Hz", fabs(pitch(buf, FS / CTL * CTL) - 349.23) < 1.0);
-    snd_vol = 50;
-    host_render(buf, 8192);
-    check("VOLUME 50: half the level", abs(peak(buf + 2u * 4096u, 4096) - AMP / 2) < AMP / 20);
-    snd_vol = 100;
-    snd_oct = 0;
+    render(256);
+    fm1_in.notes |= 1u << 4;
+    render(256);
+    fm1_in.notes |= 1u << 7;
+    render(256);
+    fm1_in.notes |= 1u << 11;
+    render(256);
+    check("four keys: four voices", voices_on() == 4u);
+    fm1_in.notes &= ~1u;                                /* key 0 again: it takes its own (oldest) voice 0 */
+    render(256);
+    fm1_in.notes |= 1u;
+    render(256);
+    fm1_in.notes |= 1u << 14;                           /* now the oldest is key 4's voice 1 */
+    render(256);
+    {
+        uint32_t i, has0 = 0, has4 = 0, has14 = 0;
+        for (i = 0; i < NV; i++) {
+            has0 |= eng.v[i].key == 0u;
+            has4 |= eng.v[i].key == 4u;
+            has14 |= eng.v[i].key == 14u;
+        }
+        check("a fifth key: steals the oldest voice (key 4's), not voice 0", voices_on() == 4u && has0 && !has4 && has14);
+    }
     fm1_in.notes = 0;
-    host_render(buf, 2048);
-    host_midi(0x90, 69, 100);                           /* A4 over USB-MIDI */
-    host_render(buf, FS / CTL * CTL);
-    f = pitch(buf, FS / CTL * CTL);
-    check("MIDI A4: 440 Hz (+-1)", fabs(f - 440.0) < 1.0);
-    check("MIDI A4: shown as the last note", tone.last_midi == 69u);
-    host_midi(0x80, 60, 0);                             /* another note's off */
-    host_render(buf, 1024);
-    check("note-off of another note: A4 goes on", peak(buf + 2u * 512u, 512) > 3000);
-    host_midi(0x90, 69, 0);                             /* note-on velocity 0 = off */
-    host_render(buf, 1024);
-    check("note-on velocity 0: off", peak(buf + 2u * 512u, 512) == 0);
+    render(256);
+    {
+        uint32_t i, all = 1;
+        for (i = 0; i < NV; i++)
+            all &= eng.v[i].st == E_REL;
+        check("all keys up: every voice releases", all);
+    }
 
-    host_midi(0x91, 57, 100);                           /* any channel */
-    host_render(buf, 1024);
-    check("channel 2 plays too", peak(buf + 2u * 512u, 512) > 3000);
-    midi_in_overflow = 1;                               /* a broken stream: events lost */
-    host_render(buf, 1024);
-    check("MIDI ring overflow: every note released", peak(buf + 2u * 512u, 512) == 0 && !midi_in_overflow);
-
+    snd_reset(0);                                       /* the octave changes while a key is down */
     fm1_in.notes = 1u;
-    host_render(buf, 1024);
+    render(256);
+    snd_oct = 1;
     fm1_in.notes = 0;
-    host_midi(0x90, 64, 100);
+    render(256);
+    check("OCT changed while held: the key's release still matches", eng.v[0].st == E_REL);
+    fm1_in.notes = 1u;
+    render(SEC);
+    render(SEC);
+    check("OCT +1: key F3 plays F4, 349.2 Hz (+-1 %)", fabs(pitch(buf, SEC) - 349.23) < 3.5);
+    fm1_in.notes = 0;
+
+    snd_reset(0);                                       /* HOLD */
+    snd_hold = 1;
+    fm1_in.notes = 1u;
+    render(SEC);
+    fm1_in.notes = 0;
+    render(SEC);
+    check("HOLD: a released key keeps sounding", peak(buf + SEC, SEC / 2u) > 2000 && voices_on() == 1u);
+    snd_hold = 0;
+    render(64);
+    check("HOLD off: the latched note releases", eng.v[0].st == E_REL || eng.v[0].st == E_OFF);
+
+    snd_reset(0);                                       /* MIDI */
+    host_midi(0x90, 69, 100);
+    render(2u * SEC);
+    check("MIDI A4: 440 Hz (+-1 %)", fabs(pitch(buf + SEC, SEC) - 440.0) < 4.4);
+    host_midi(0x80, 60, 0);
+    render(256);
+    check("note-off of another note: A4 goes on", eng.v[0].st == E_DEC);
+    host_midi(0x90, 69, 0);
+    render(64);
+    check("note-on velocity 0: off", eng.v[0].st == E_REL);
+    snd_reset(0);
+    glob[GP_MIDICH] = 2;
+    host_midi(0x90, 60, 100);
+    render(64);
+    check("MIDI CH 2: channel 1 ignored", voices_on() == 0u);
+    host_midi(0x91, 60, 100);
+    render(64);
+    check("MIDI CH 2: channel 2 plays", voices_on() == 1u);
+    midi_in_overflow = 1;
+    render(64);
+    check("MIDI ring overflow: every MIDI note released", eng.v[0].st == E_REL && !midi_in_overflow);
+    fm1_in.notes = 1u;
+    host_midi(0x91, 64, 100);
+    render(64);
     app_audio_stop();
-    host_render(buf, 1024);
-    check("app_audio_stop: silent at once, the MIDI note forgotten", peak(buf, 1024) == 0);
+    render(64);
+    check("app_audio_stop: silent at once, every voice off", peak(buf, 64) == 0 && voices_on() == 0u);
+    fm1_in.notes = 0;
+    render(64);
     while (host_midi_out(&pkt))
         ;
     midi_out(0x90, 60, 100);
     check("midi_out: a USB-MIDI note-on packet", host_midi_out(&pkt) && pkt == (0x09u | 0x90u << 8 | 60u << 16 | 100u << 24));
+
+    snd_reset(0);                                       /* VOLUME and DRY (PAD at its sustain level) */
+    fm1_in.notes = 1u;
+    render(3u * SEC);
+    render(2u * SEC);
+    {
+        int32_t full = peak(buf + SEC, SEC / 2u);
+        glob[GP_VOLUME] = 50;
+        render(SEC);
+        check("VOLUME 50: half the level (+-5 %)", abs(peak(buf + SEC / 2u, SEC / 2u) - full / 2) < full / 20);
+        glob[GP_VOLUME] = 100;
+        glob[GP_DRY] = 0;
+        render(256);
+        check("DRY 0, nothing on the tape: silent", peak(buf + 128u, 128) == 0);
+    }
+    fm1_in.notes = 0;
+}
+
+/* record ~0.5 s of A4 onto an empty tape (REC on, PLAY off, nothing heard), then play it back with playhead 1 */
+static void record_a4(uint32_t quality)
+{
+    snd_reset(0);
+    tape_mode(quality, 100);
+    glob[GP_DRY] = 0;
+    recp[RP_INPUT] = 100;
+    tape[TP_FEEDBACK] = 0;
+    host_midi(0x90, 69, 100);
+    render(SEC / 2u);                                   /* (the attack) */
+    snd_rec = 1;
+    render(SEC);
+    snd_rec = 0;
+    host_midi(0x80, 69, 0);
+    render(4u * SEC);
+}
+
+static void play_from(uint32_t q16_of_rec)              /* playhead 1 from where the record head was at q16 */
+{
+    head[0][HP_LEVEL] = 100;
+    head[0][HP_PAN] = 0;
+    eng.hp[0] = (uint32_t)((uint64_t)eng.len * q16_of_rec >> 16) << 12;
+    snd_play = 1;
+}
+
+static void tape_tests(void)
+{
+    static const char *const Q[3] = {"HI", "MID", "LO"};
+    char t[96];
+    uint32_t q, rp, i;
+    for (q = 0; q < 3u; q++) {
+        record_a4(q);
+        rp = eng.rp;
+        snprintf(t, sizeof t, "tape %s: REC writes (the record head moved, the peaks show it)", Q[q]);
+        check(t, rp > 1000u && tape_peak(0, 224) > 50u);
+        play_from(0);
+        render(SEC / 4u);
+        snprintf(t, sizeof t, "tape %s: playhead 1 plays it back at 440 Hz (+-1 %%)", Q[q]);
+        check(t, fabs(pitch(buf, SEC / 4u) - 440.0) < 4.4 && peak(buf, SEC / 4u) > 3000);
+        snd_play = 0;
+    }
+    record_a4(1);
+    rp = eng.rp;
+    play_from(0);
+    head[0][HP_SPEED] = 200;
+    render(SEC / 8u);
+    check("SPEED 2.00x: an octave up (880 Hz +-1 %)", fabs(pitch(buf, SEC / 8u) - 880.0) < 8.8);
+    head[0][HP_SPEED] = 50;
+    play_from(0);
+    render(SEC / 4u);
+    check("SPEED 0.50x: an octave down (220 Hz +-1 %)", fabs(pitch(buf, SEC / 4u) - 220.0) < 2.2);
+    head[0][HP_SPEED] = 100;
+    head[0][HP_DIR] = 1;
+    eng.hp[0] = (rp - 100u) << 12;
+    render(SEC / 4u);
+    check("REV: backwards, the same pitch", fabs(pitch(buf, SEC / 4u) - 440.0) < 4.4 && eng.hp[0] < ((rp - 100u) << 12));
+    head[0][HP_PAN] = -50;
+    render(SEC / 8u);
+    {
+        int32_t l = 0, r = 0;
+        for (i = 0; i < SEC / 8u / CTL * CTL; i++) {    /* (what render wrote) */
+            l = abs(buf[2u * i]) > l ? abs(buf[2u * i]) : l;
+            r = abs(buf[2u * i + 1u]) > r ? abs(buf[2u * i + 1u]) : r;
+        }
+        check("PAN L50: all left", l > 3000 && r == 0);
+    }
+    head[0][HP_PAN] = 0;
+    snd_play = 0;
+    render(64);
+    check("PLAY off: the playhead is silent", peak(buf, 64) == 0);
+
+    tape_clear();
+    play_from(0);
+    render(SEC / 4u);
+    check("CLEAR: the tape is silent, the picture empty", peak(buf, SEC / 4u) == 0 && tape_peak(0, 224) == 0u);
+
+    record_a4(1);                                       /* a frozen loop fed back fades to exact silence */
+    tape_length(10);
+    eng.rp = 0;
+    tape[TP_FEEDBACK] = 70;
+    recp[RP_INPUT] = 0;
+    snd_rec = 1;
+    for (i = 0; i < 60u; i++)                           /* ~84 s: 60 passes of the 1.4 s loop */
+        render(3u * SEC / 2u);
+    snd_rec = 0;
+    play_from(0);
+    render(SEC);
+    check("FEEDBACK 70 %, no input: the loop fades to exact silence (MID)", peak(buf, SEC) == 0);
+
+    record_a4(0);                                       /* .. and on the 16-bit tape */
+    tape_length(10);
+    eng.rp = 0;
+    tape[TP_FEEDBACK] = 70;
+    recp[RP_INPUT] = 0;
+    snd_rec = 1;
+    for (i = 0; i < 40u; i++)                           /* 40 passes of the 0.7 s loop */
+        render(SEC);
+    snd_rec = 0;
+    play_from(0);
+    render(SEC);
+    check("FEEDBACK 70 %, no input: the loop fades to exact silence (HI)", peak(buf, SEC) == 0);
+
+    record_a4(1);
+    play_from(32768);
+    for (i = 0; i < 3u; i++)
+        head[i][HP_DIR] = (int16_t)i;
+    head[2][HP_SPEED] = 200;
+    for (i = 0; i < 20u; i++)
+        render(SEC);
+    check("FWD, REV, PING over 20 s: every head inside the loop", eng.hp[0] < eng.len << 12 &&
+                                                                    eng.hp[1] < eng.len << 12 && eng.hp[2] < eng.len << 12);
+    tape_length(10);
+    render(64);
+    check("LENGTH shortened under the heads: they wrap inside", eng.hp[0] < eng.len << 12 && eng.hp[1] < eng.len << 12 &&
+                                                                    eng.hp[2] < eng.len << 12);
+    snd_play = 0;
+}
+
+static void tape_screen(void)                           /* the strip shows what was recorded */
+{
+    reset_ui();
+    press(B_REC);
+    glob[GP_DRY] = 0;
+    fm1_in.notes = 1u << 7;
+    frames(60);
+    fm1_in.notes = 0;
+    press(B_REC);
+    frames(2);
+    check("recorded: the tape strip shows its level", ui.wave_sig != 0u && wave[0] > 0u &&
+                                                           has_colour(30, 60, T_TEXT));
+    press(B_HOME);
+    host_png("build/shots/tape_recorded.png");
+    ui.flash_until = fm1_ms;                            /* the REC message gone */
+    frames(1);
+    check("HOME: the loop's length and the CPU on the hint line", str_eq(hint_text(), "TAPE 13.9 S   CPU 0%"));
+    press(B_HOME);
+    reset_ui();
 }
 
 int main(void)
@@ -411,7 +660,9 @@ int main(void)
         return 1;
     screens();
     controls();
-    sound();
+    synth();
+    tape_tests();
+    tape_screen();
     puts(failed ? "APP TEST FAILED" : "app test passed");
     return failed ? 1 : 0;
 }

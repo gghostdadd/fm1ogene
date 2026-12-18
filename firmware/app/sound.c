@@ -1,75 +1,462 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 M-Vave-OP1 contributors, GHOSTDAD */
-/* The sound of milestone 1a: still the kit's triangle on the lowest held key or MIDI note, now following OCT and
- * VOLUME (the synth, the tape and the playheads come in 1b). Audio ISR; the main loop sets snd_oct and snd_vol. */
+/* FM1ogene's sound (audio ISR), milestone 1b (docs/SPEC.md):
+ *  - the synth: 4 voices of two-operator FM (a sine modulating a sine) with an amplitude and an index envelope and a
+ *    little filtered noise; 8 presets (ALGORITHM). Keys and MIDI notes play it, the oldest voice is stolen; HOLD
+ *    latches released notes until HOLD goes off.
+ *  - the tape: one loop of mono audio in the pool. HI 16-bit at FS/2 (~7 s), MID 8-bit mu-law at FS/2 (~14 s), LO
+ *    mu-law at FS/4 (~28 s); LENGTH shortens the loop. The record head writes synth x INPUT + old x FEEDBACK while
+ *    REC is on (REC off: the tape is frozen).
+ *  - the playheads: each reads the tape at its SPEED and DIRECTION (interpolated); playhead 1 sounds (LEVEL, PAN),
+ *    2 and 3 only move until milestone 2. PLAY stops them.
+ *  - out: synth x DRY + the playheads, x VOLUME.
+ * The main loop writes the snd_* fields and the parameters (data.c, aligned int16: no torn reads) and calls
+ * tape_clear / tape_mode / tape_length (never the ISR). Fixed point: Q15 samples, phases in 2^32, no divides in the
+ * sample loops. */
 
 #define NOTE_KEY0 53u            /* note key 0 is F3 (hal/fm1_input.h fm1_in.notes) */
-#define AMP 12000                /* the triangle's peak, Q15 (~ -9 dB) */
-#define RAMP 64                  /* gain steps per block up or down: ~6 ms from silence to full, no clicks */
+#define NV 4u                    /* voices */
+#define SIN_BITS 11u
+#define SIN_N (1u << SIN_BITS)
+#define VGAIN 9000               /* one voice's share of full scale, Q15 (4 voices at once can pass it: clamped) */
+#define FULL (1 << 24)           /* the amplitude envelope's top, Q24 */
+#define BLK_PER_S 1378u          /* blocks per 1000 s: FS / CTL = 1378.1 a second */
+
+/* -------------------------------------------------------------- presets --- */
+/* times in ms as per-block steps and coefficients (constants: no divide at run time) */
+#define BLKS(ms) ((ms) * BLK_PER_S / 1000u + 1u)
+#define ATT(ms) ((int32_t)(FULL / BLKS(ms)))                       /* linear rise a block */
+#define COEF(ms) ((int32_t)(65536u - 65536u / BLKS(ms)))          /* exp(-1/T) ~ 1 - 1/T, Q16 */
+#define FADE(ms) COEF((ms) / 5u)                                    /* ~ -43 dB after ms (5 time constants) */
+#define LVL(pc) ((int32_t)((pc) * (FULL / 100)))
+#define K(x100) ((int32_t)(x100) * 211)                           /* FM index (x100, radians) as the phase scale */
+#define RATIO(x100) ((uint32_t)(x100) * 256u / 100u)               /* modulator / carrier, Q8 */
+#define NOISE(pc) ((int32_t)(pc) * 327)
+
+typedef struct {
+    uint32_t ratio;              /* Q8 */
+    int32_t att, dec, sus, rel;  /* ATT, FADE, LVL, FADE */
+    int32_t k0, k1, kc;          /* the index: starts at k0, glides to k1 (COEF) */
+    int32_t noise;               /* Q15 */
+} preset_t;
+
+static const preset_t PRESET[NPRESET] = {
+    /* PAD   */ {RATIO(100), ATT(600), FADE(800), LVL(80), FADE(1800), K(90), K(40), COEF(1200), 0},
+    /* GLASS */ {RATIO(400), ATT(8), FADE(600), LVL(35), FADE(1400), K(160), K(25), COEF(300), 0},
+    /* REED  */ {RATIO(100), ATT(40), FADE(200), LVL(85), FADE(250), K(220), K(180), COEF(200), 0},
+    /* BOW   */ {RATIO(100), ATT(350), FADE(400), LVL(90), FADE(700), K(60), K(140), COEF(500), NOISE(5)},
+    /* AIR   */ {RATIO(100), ATT(500), FADE(600), LVL(70), FADE(1500), K(30), K(15), COEF(800), NOISE(35)},
+    /* BELL  */ {RATIO(350), ATT(2), FADE(2500), LVL(0), FADE(2500), K(250), K(10), COEF(900), 0},
+    /* DUST  */ {RATIO(540), ATT(3), FADE(250), LVL(15), FADE(400), K(120), K(30), COEF(150), NOISE(20)},
+    /* SUB   */ {RATIO(50), ATT(15), FADE(400), LVL(80), FADE(350), K(70), K(30), COEF(300), 0},
+};
 
 /* phase increments of C4 .. B4 (2^32 f / FS); other octaves shift */
 static const uint32_t OCT4_INC[12] = {25480119u, 26995246u, 28600467u, 30301139u, 32102938u, 34011878u,
                                       36034330u, 38177043u, 40447168u, 42852281u, 45400411u, 48100060u};
 
-static struct {
-    uint32_t phase, inc;
-    int32_t gain;                /* 0 .. 1024 */
-    uint8_t midi_note;           /* held over MIDI, 0 = none */
-    volatile uint8_t last_midi;  /* for the screen: the last note-on received (0: none yet) */
-    volatile uint8_t stop_req;   /* main loop -> ISR: forget every note (app_audio_stop) */
-} tone;
-static volatile int8_t snd_oct;      /* main loop -> ISR: the keys' octave, -2 .. 2 */
-static volatile uint8_t snd_vol = 80; /* main loop -> ISR: VOLUME 0 .. 100 */
+enum { E_OFF, E_ATT, E_DEC, E_REL };
 
-static uint32_t note_inc(uint32_t n)             /* MIDI note -> phase increment */
+typedef struct {
+    uint32_t cph, cinc, mph, minc;
+    int32_t a, k;                /* amplitude Q24, index */
+    uint8_t st, note, key, down; /* key: the note key that plays it (0xFF: MIDI); down: still held */
+    uint32_t age;
+} voice_t;
+
+/* ----------------------------------------------------------------- tape --- */
+#define TAPE_BYTES 307200u       /* the pool (~382 KB) less the canvas (59.5 KB) and headroom */
+#define PEAK_SH 9u               /* a peak (for the screen) per 512 tape samples */
+#define NPEAK (TAPE_BYTES >> PEAK_SH)
+static uint8_t tape_mem[TAPE_BYTES] __attribute__((section(".pool"), aligned(4)));
+
+static int16_t SIN[SIN_N];       /* Q15, made at init (sin_init) */
+static int16_t ULAW[256];        /* mu-law byte -> Q15 */
+
+static struct {
+    voice_t v[NV];
+    uint32_t keys, age, noise;   /* the note keys last block; the voice counter; the noise generator */
+    int32_t nlp;                 /* the noise, low-passed */
+    uint8_t hold_was, preset;
+    /* the tape (the main loop sets these with busy set: tape_mode, tape_length) */
+    uint32_t cap, len;           /* capacity and loop length in tape samples */
+    uint8_t div_sh, hi;          /* output samples per tape sample (1 << div_sh: 2 or 4); 16-bit tape */
+    volatile uint8_t busy;       /* the main loop is clearing or switching: no tape work */
+    uint32_t rp;                 /* the record head, tape samples */
+    int32_t in_acc;              /* the synth summed over the tape sample being made */
+    uint32_t tick;               /* output samples into it */
+    uint32_t hp[3];              /* the playheads, Q12 tape samples */
+    int8_t way[3];               /* PING: the way now */
+    uint8_t peak[NPEAK];         /* the tape's level per 512 samples, 0..255 */
+    volatile uint8_t stop_req;
+} eng;
+
+static volatile int8_t snd_oct;          /* main loop -> ISR: the keys' octave, -2 .. 2 */
+static volatile uint8_t snd_play, snd_rec, snd_hold, snd_preset;
+
+/* --------------------------------------------------------------- tables --- */
+static void sin_init(void)       /* s(n+1) = 2 cos(w) s(n) - s(n-1) in Q30: integer only */
 {
-    uint32_t oct = n / 12u, inc = OCT4_INC[n % 12u];
-    return oct >= 5u ? inc << (oct - 5u) : inc >> (5u - oct);
+    const int64_t c = 1073736771;                    /* cos(2 pi / 2048), Q30 */
+    int64_t s0 = 0, s1 = 3294193, s2;                /* sin(0), sin(2 pi / 2048) */
+    uint32_t i;
+    for (i = 0; i < SIN_N; i++) {
+        int32_t q = (int32_t)((s0 * 32767 + (s0 < 0 ? -(1 << 29) : (1 << 29))) >> 30);
+        SIN[i] = (int16_t)(q > 32767 ? 32767 : q < -32767 ? -32767 : q);
+        s2 = ((2 * c * s1) >> 30) - s0;
+        s0 = s1;
+        s1 = s2;
+    }
+    for (i = 0; i < 256u; i++) {                     /* G.711 mu-law decoding (16-bit) */
+        uint32_t x = ~i & 0xFFu, e = (x >> 4) & 7u, m = x & 15u;
+        int32_t s = (int32_t)((((m << 3) + 0x84u) << e) - 0x84u);
+        ULAW[i] = (int16_t)(x & 0x80u ? -s : s);
+    }
 }
 
-static __attribute__((noinline)) void tone_midi(uint32_t pkt)   /* one channel message (any channel) */
+static inline uint8_t ulaw_enc(int32_t s)   /* towards zero (never louder than s): fed-back loops fade to 0 */
 {
-    uint32_t st = (pkt >> 8) & 0xF0u, d1 = (pkt >> 16) & 0x7Fu, d2 = (pkt >> 24) & 0x7Fu;
-    if (pkt == MIDI_LOST)
-        tone.midi_note = 0;
-    else if (st == 0x90u && d2) {
-        tone.midi_note = (uint8_t)d1;
-        tone.last_midi = (uint8_t)d1;
-    } else if ((st == 0x80u || st == 0x90u) && d1 == tone.midi_note)
-        tone.midi_note = 0;
+    uint32_t sign = 0, x, e, mag;
+    if (s < 0) {
+        sign = 0x80u;
+        s = -s;
+    }
+    x = (uint32_t)(s > 32635 ? 32635 : s) + 0x84u;
+    e = 31u - (uint32_t)__builtin_clz(x >> 7);
+    mag = e << 4 | ((x >> (e + 3u)) & 15u);
+    if (mag && ULAW[(uint8_t)~(sign | mag)] * (sign ? -1 : 1) > s)
+        mag--;
+    return (uint8_t)~(sign | mag);
+}
+
+static inline int32_t tape_rd(uint32_t i)
+{
+    return eng.hi ? ((const int16_t *)(const void *)tape_mem)[i] : ULAW[tape_mem[i]];
+}
+
+static inline void tape_wr(uint32_t i, int32_t s)
+{
+    if (eng.hi)
+        ((int16_t *)(void *)tape_mem)[i] = (int16_t)s;
+    else
+        tape_mem[i] = ulaw_enc(s);
+}
+
+/* ---------------------------------------------------------- main loop side --- */
+static void tape_clear(void)     /* erase the tape (CLEAR, a new quality) */
+{
+    uint8_t was = eng.busy;
+    eng.busy = 1;                /* (the ISR preempts us: from here no block touches the tape) */
+    memset(tape_mem, eng.hi ? 0 : 0xFF, sizeof tape_mem);   /* silence (mu-law 0xFF) */
+    memset(eng.peak, 0, sizeof eng.peak);
+    eng.in_acc = 0;
+    eng.tick = 0;
+    eng.busy = was;
+}
+
+static void tape_length(uint32_t pc)    /* LENGTH, % of the tape */
+{
+    uint32_t l = eng.cap * pc / 100u;
+    eng.len = l < 1024u ? 1024u : l;
+}
+
+static void tape_mode(uint32_t q, uint32_t length_pc)    /* GLOBAL TAPE: 0 HI, 1 MID, 2 LO; clears the tape */
+{
+    eng.busy = 1;
+    eng.hi = q == 0u;
+    eng.div_sh = q == 2u ? 2u : 1u;
+    eng.cap = eng.hi ? TAPE_BYTES / 2u : TAPE_BYTES;
+    eng.rp = 0;
+    tape_length(length_pc);
+    eng.hp[0] = 0;                                   /* playhead 1 where recording starts; 2 and 3 spread */
+    eng.hp[1] = (eng.len / 3u) << 12;
+    eng.hp[2] = (eng.len * 2u / 3u) << 12;
+    tape_clear();
+    eng.busy = 0;
+}
+
+static uint32_t tape_ms(void) { return (uint32_t)((uint64_t)eng.len * 1000u << eng.div_sh) / FS; }
+
+static uint32_t head_q16(uint32_t h)        /* where a head is, Q16 of the loop (h 3: the record head) */
+{
+    uint32_t p = h < 3u ? eng.hp[h] >> 12 : eng.rp, l = eng.len ? eng.len : 1u;
+    return p >= l ? 0u : (uint32_t)((uint64_t)p * 65536u / l);
+}
+
+static uint32_t tape_peak(uint32_t x, uint32_t w)   /* the screen: the tape's level under column x of w, 0..255 */
+{
+    uint32_t a = (uint32_t)((uint64_t)eng.len * x / w) >> PEAK_SH;
+    uint32_t b = (uint32_t)((uint64_t)eng.len * (x + 1u) / w) >> PEAK_SH, m = 0;
+    if (eng.busy)
+        return 0;
+    for (; a <= b && a < NPEAK; a++)
+        m = eng.peak[a] > m ? eng.peak[a] : m;
+    return m;
+}
+
+static void snd_init(void)
+{
+    uint32_t h;
+    sin_init();
+    for (h = 0; h < 3u; h++)
+        eng.way[h] = 1;
+    eng.noise = 22222u;
+}
+
+/* -------------------------------------------------------------- the ISR --- */
+static __attribute__((noinline)) void note_on(uint32_t note, uint32_t key)
+{
+    const preset_t *p = &PRESET[eng.preset];
+    voice_t *v = &eng.v[0];
+    uint32_t i, oct = note / 12u, inc;
+    for (i = 0; i < NV; i++) {                       /* a free voice, else the oldest */
+        if (eng.v[i].st == E_OFF) {
+            v = &eng.v[i];
+            break;
+        }
+        if (eng.v[i].age < v->age)
+            v = &eng.v[i];
+    }
+    inc = OCT4_INC[note % 12u];
+    inc = oct >= 5u ? inc << (oct - 5u) : inc >> (5u - oct);
+    v->cinc = inc;
+    v->minc = (uint32_t)((uint64_t)inc * p->ratio >> 8);
+    if (v->st == E_OFF) {                            /* a stolen voice goes on from where it is: no click */
+        v->cph = v->mph = 0;
+        v->a = 0;
+    }
+    v->k = p->k0;
+    v->st = E_ATT;
+    v->note = (uint8_t)note;
+    v->key = (uint8_t)key;
+    v->down = 1;
+    v->age = ++eng.age;
+}
+
+static void note_off(uint32_t note, uint32_t key)
+{
+    uint32_t i;
+    for (i = 0; i < NV; i++) {
+        voice_t *v = &eng.v[i];
+        if (v->st != E_OFF && v->down && (key != 0xFFu ? v->key == key : v->key == 0xFFu && v->note == note)) {
+            v->down = 0;
+            if (!snd_hold)
+                v->st = E_REL;
+        }
+    }
+}
+
+static __attribute__((noinline)) void midi_msg(uint32_t pkt)
+{
+    uint32_t st = (pkt >> 8) & 0xF0u, ch = (pkt >> 8) & 0x0Fu, d1 = (pkt >> 16) & 0x7Fu, d2 = (pkt >> 24) & 0x7Fu, i;
+    if (pkt == MIDI_LOST) {                          /* a broken stream: every MIDI note released */
+        for (i = 0; i < NV; i++)
+            if (eng.v[i].key == 0xFFu && eng.v[i].st != E_OFF) {
+                eng.v[i].down = 0;
+                eng.v[i].st = E_REL;
+            }
+        return;
+    }
+    if (glob[GP_MIDICH] && ch + 1u != (uint32_t)glob[GP_MIDICH])
+        return;
+    if (st == 0x90u && d2)
+        note_on(d1, 0xFFu);
+    else if (st == 0x80u || st == 0x90u)
+        note_off(d1, 0xFFu);
+}
+
+static __attribute__((noinline)) void keys_changed(uint32_t now)
+{
+    uint32_t ch = now ^ eng.keys, k;
+    eng.keys = now;
+    for (k = 0; k < 27u; k++)
+        if ((ch >> k) & 1u) {
+            if ((now >> k) & 1u) {
+                int32_t n = (int32_t)(NOTE_KEY0 + k) + 12 * snd_oct;
+                note_on((uint32_t)(n < 0 ? 0 : n > 127 ? 127 : n), k);
+            } else
+                note_off(0, k);
+        }
+}
+
+static void env_block(voice_t *v, const preset_t *p)   /* one block of a voice's envelopes */
+{
+    switch (v->st) {
+    case E_ATT:
+        v->a += p->att;
+        if (v->a >= FULL) {
+            v->a = FULL;
+            v->st = E_DEC;
+        }
+        break;
+    case E_DEC:
+        v->a = p->sus + (int32_t)((int64_t)(v->a - p->sus) * p->dec >> 16);
+        break;
+    case E_REL:
+        v->a = (int32_t)((int64_t)v->a * p->rel >> 16);
+        if (v->a < 1 << 14)                          /* -60 dB: done */
+            v->a = 0;
+        break;
+    }
+    v->k = p->k1 + (int32_t)((int64_t)(v->k - p->k1) * p->kc >> 16);
+}
+
+static __attribute__((noinline)) void heads_wrap(uint32_t lq)   /* LENGTH got shorter: the heads back inside */
+{
+    uint32_t h;
+    for (h = 0; h < 3u; h++)
+        eng.hp[h] %= lq;
+}
+
+static inline uint32_t head_step(uint32_t h, uint32_t pos, uint32_t inc, uint32_t lq)  /* one move of a playhead */
+{
+    uint32_t dir = (uint32_t)head[h][HP_DIR], ping = dir == 2u;
+    if (ping)
+        dir = eng.way[h] > 0 ? 0u : 1u;
+    if (dir == 0u) {
+        pos += inc;
+        if (pos >= lq) {
+            if (ping) {
+                eng.way[h] = -1;
+                pos = 2u * lq - pos - 1u;
+            } else
+                pos -= lq;
+        }
+    } else if (pos >= inc)
+        pos -= inc;
+    else if (ping) {
+        eng.way[h] = 1;
+        pos = inc - pos;
+    } else
+        pos += lq - inc;
+    return pos;
 }
 
 static void snd_audio(int32_t *out, uint32_t n)
 {
-    uint32_t keys = fm1_in.notes, pkt, i, note = 0;
-    int32_t vol = (int32_t)snd_vol * 1024 / 100;     /* VOLUME as a gain /1024: the divide once a block */
-    int32_t target;
-    while (midi_in_take(&pkt, 0))
-        tone_midi(pkt);
-    if (tone.stop_req) {                         /* after the queue: what came before the stop is forgotten too */
-        tone.stop_req = 0;
-        tone.midi_note = 0;
-        tone.gain = 0;
+    int32_t syn[CTL];
+    uint32_t pkt, i, j, keys = fm1_in.notes, tape_on = !eng.busy && eng.len;
+    const preset_t *p;
+    int32_t dry = glob[GP_DRY] * 327, vol = glob[GP_VOLUME] * 327;   /* % -> Q15 */
+
+    if (eng.stop_req) {                              /* app_audio_stop: every voice silent at once */
+        eng.stop_req = 0;
+        for (i = 0; i < NV; i++) {
+            eng.v[i].st = E_OFF;
+            eng.v[i].a = 0;
+        }
+        while (midi_in_take(&pkt, 0))
+            ;
     }
-    if (keys)
-        note = (uint32_t)((int32_t)(NOTE_KEY0 + (uint32_t)__builtin_ctz(keys)) + 12 * snd_oct);
-    else if (tone.midi_note)
-        note = tone.midi_note;
-    if (note)
-        tone.inc = note_inc(note);
-    target = note ? 1024 : 0;
-    for (i = 0; i < n; i++) {
-        int32_t tri, s;
-        if (tone.gain < target)
-            tone.gain += tone.gain + RAMP / 8 > target ? target - tone.gain : RAMP / 8;
-        else if (tone.gain > target)
-            tone.gain -= tone.gain - RAMP / 8 < target ? tone.gain - target : RAMP / 8;
-        tone.phase += tone.inc;
-        tri = (int32_t)(tone.phase >> 16) - 32768;            /* saw, -32768 .. 32767 */
-        tri = (tri < 0 ? -tri : tri) * 2 - 32768;             /* triangle */
-        s = (tri * AMP >> 15) * tone.gain >> 10;
-        s = s * vol >> 10;
-        out[2u * i] = s;
-        out[2u * i + 1u] = s;
+    eng.preset = snd_preset < NPRESET ? snd_preset : 0u;
+    p = &PRESET[eng.preset];
+    while (midi_in_take(&pkt, 0))
+        midi_msg(pkt);
+    if (keys != eng.keys)
+        keys_changed(keys);
+    if (eng.hold_was && !snd_hold)                   /* HOLD off: the latched notes go */
+        for (i = 0; i < NV; i++)
+            if (!eng.v[i].down && eng.v[i].st != E_OFF)
+                eng.v[i].st = E_REL;
+    eng.hold_was = snd_hold;
+
+    /* the synth */
+    for (j = 0; j < n; j++)
+        syn[j] = 0;
+    for (i = 0; i < NV; i++) {
+        voice_t *v = &eng.v[i];
+        int32_t a0, acc, da, k;
+        uint32_t cph, mph, ns = eng.noise;
+        if (v->st == E_OFF)
+            continue;
+        a0 = v->a >> 9;
+        env_block(v, p);
+        if (v->st == E_REL && !v->a)
+            v->st = E_OFF;
+        acc = a0 << 5;
+        da = (v->a >> 9) - a0;                       /* linear across the block (n = CTL = 32) */
+        k = v->k;
+        cph = v->cph;
+        mph = v->mph;
+        for (j = 0; j < n; j++) {
+            int32_t m, s;
+            mph += v->minc;
+            m = SIN[mph >> (32u - SIN_BITS)];
+            cph += v->cinc;
+            s = SIN[(cph + (uint32_t)(m * k)) >> (32u - SIN_BITS)];
+            if (p->noise) {
+                ns = ns * 1664525u + 1013904223u;
+                eng.nlp += ((int32_t)(ns >> 16) - 32768 - eng.nlp) >> 2;
+                s += eng.nlp * p->noise >> 15;
+            }
+            syn[j] += (s * (acc >> 5) >> 15) * VGAIN >> 15;
+            acc += da;
+        }
+        eng.noise = ns;
+        v->cph = cph;
+        v->mph = mph;
+    }
+
+    /* the tape and the playheads */
+    if (tape_on) {
+        uint32_t lq = eng.len << 12, inc[3], h, pos = eng.hp[0], sh = eng.div_sh, rec = snd_rec, play = snd_play;
+        int32_t in_g = recp[RP_INPUT] * 327, fb = tape[TP_FEEDBACK] * 327;
+        int32_t lvl = play ? head[0][HP_LEVEL] * 327 : 0, gl, gr;
+        uint32_t pan = (uint32_t)(head[0][HP_PAN] + 50);                 /* 0 .. 100 */
+        gl = SIN[(100u - pan) * 5243u >> 10] * lvl >> 15;            /* equal power: x 512 / 100 */
+        gr = SIN[pan * 5243u >> 10] * lvl >> 15;
+        for (h = 0; h < 3u; h++)
+            inc[h] = ((uint32_t)head[h][HP_SPEED] * 10486u >> 8) >> sh;  /* x 4096 / 100 */
+        if (eng.hp[0] >= lq || eng.hp[1] >= lq || eng.hp[2] >= lq)
+            heads_wrap(lq);
+        pos = eng.hp[0];
+        if (eng.rp >= eng.len)
+            eng.rp = 0;
+        for (j = 0; j < n; j++) {
+            int32_t s = 0, o;
+            if (rec) {                               /* the record head */
+                eng.in_acc += syn[j];
+                if (++eng.tick >> sh) {
+                    uint32_t r = eng.rp;
+                    int32_t old = tape_rd(r), x, ax;
+                    x = (eng.in_acc >> sh) * in_g >> 15;
+                    o = old * fb;
+                    x += (o + (o < 0 ? 32767 : 0)) >> 15;     /* towards zero: a frozen loop fades to silence */
+                    x = x > 32767 ? 32767 : x < -32767 ? -32767 : x;
+                    tape_wr(r, x);
+                    ax = x < 0 ? -x : x;
+                    if ((r & ((1u << PEAK_SH) - 1u)) == 0u)
+                        eng.peak[r >> PEAK_SH] = 0;
+                    if ((uint32_t)(ax >> 7) > eng.peak[r >> PEAK_SH])
+                        eng.peak[r >> PEAK_SH] = (uint8_t)(ax >> 7);
+                    eng.rp = r + 1u >= eng.len ? 0u : r + 1u;
+                    eng.tick = 0;
+                    eng.in_acc = 0;
+                }
+            }
+            if (play) {                              /* playhead 1 */
+                uint32_t a = pos >> 12, b = a + 1u >= eng.len ? 0u : a + 1u;
+                int32_t s0 = tape_rd(a);
+                s = s0 + ((tape_rd(b) - s0) * (int32_t)(pos & 4095u) >> 12);
+                pos = head_step(0, pos, inc[0], lq);
+            }
+            o = syn[j] * dry >> 15;
+            out[2u * j] = o + (s * gl >> 15);
+            out[2u * j + 1u] = o + (s * gr >> 15);
+        }
+        if (play) {
+            eng.hp[0] = pos;
+            for (h = 1; h < 3u; h++)                 /* 2 and 3: moving, silent until milestone 2 */
+                eng.hp[h] = head_step(h, eng.hp[h], inc[h] * n, lq);
+        }
+    } else
+        for (j = 0; j < n; j++)
+            out[2u * j] = out[2u * j + 1u] = syn[j] * dry >> 15;
+
+    for (j = 0; j < 2u * n; j++) {                  /* VOLUME, then saturate to Q15 */
+        int32_t s = out[j];
+        s = s > 65535 ? 65535 : s < -65535 ? -65535 : s;
+        s = s * vol >> 15;
+        out[j] = s > 32767 ? 32767 : s < -32767 ? -32767 : s;
     }
 }

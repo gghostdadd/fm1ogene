@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 M-Vave-OP1 contributors, GHOSTDAD */
 /* FM1ogene (docs/SPEC.md): a soft synth plays onto a loop of tape that three playheads read back in grains.
- * Milestone 1a: the screens and controls (ui.c, data.c) over the kit's tone (sound.c). The five hooks of app.h. */
+ * Milestone 1b: the screens and controls (ui.c, data.c); the synth, the tape and its heads (sound.c). The five hooks
+ * of app.h. */
 #ifndef APP_NAME
 #define APP_NAME "FM1OGENE"
 #endif
@@ -17,12 +18,13 @@
 
 static void app_audio(int32_t *out, uint32_t n) { snd_audio(out, n); }
 
-static void app_audio_stop(void) { tone.stop_req = 1; }
+static void app_audio_stop(void) { eng.stop_req = 1; }
 
 static void app_init(void)
 {
     palette_set(UI_TAPE_INDEX);              /* the tape deck look (tools/gen_ui_palettes.py TAPE) */
     data_defaults();
+    snd_init();
     ui_init();
     app_redraw = 1;                          /* the first frame draws everything (nothing is drawn here) */
 }

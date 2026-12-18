@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 GHOSTDAD */
-/* FM1ogene's controls, screens and LEDs (main loop), milestone 1a: every page and head can be chosen and edited, the
- * tape strip shows the heads moving while PLAY runs; the sound is still the kit's tone (sound.c).
+/* FM1ogene's controls, screens and LEDs (main loop): every page and head can be chosen and edited; the tape strip
+ * shows what is on the tape and where the heads are (sound.c moves them).
  * The look (docs/SPEC.md): the BB Sonic Suite tape deck. Near-black, cream text, thin rules, letter-spaced titles,
  * values as shaded bars; colour only for the heads (1 red, 2 yellow, 3 blue, the record head cream).
  * Drawing: lazy, one signature per region (header, tape strip, the page's two rows, hint line), redrawn when it
@@ -20,15 +20,17 @@ static uint16_t head_col(uint32_t h) { return h < 3u ? HEAD_COL[h] : T_TEXT; }
 static struct {
     uint8_t sel, page, view, snap, rec, play, hold, scene, preset;
     int8_t oct;
+    uint8_t tape_q;              /* the tape quality the engine has (GLOBAL TAPE) */
     char flash[28];
     uint32_t flash_until;
     uint32_t enc_t[NE];          /* the last detent of each encoder (fast turns) */
     uint32_t last_buttons, last_ms;
     int32_t pot;                 /* the MASTER pot when it last set VOLUME (-1: not read yet) */
-    uint32_t pos[NHEAD];         /* where each head is on the tape, Q16 of the loop */
-    int8_t way[3];               /* PING: the way a playhead goes now (1, -1) */
+    uint32_t pos[NHEAD];         /* where each head is on the tape, Q16 of the loop (from sound.c) */
+    uint32_t wave_sig;           /* the tape's picture (wave_read) */
 } ui;
 
+#define BAR_W 224        /* the tape strip's width */
 static uint32_t sig_head, sig_tape, sig_row[2], sig_hint;
 
 /* ------------------------------------------------------------ helpers --- */
@@ -152,38 +154,24 @@ static void flash(const char *s)
 static int flash_on(void) { return ui.flash[0] && (int32_t)(ui.flash_until - fm1_ms) > 0; }
 
 /* -------------------------------------------------------- the tape (shown) --- */
-static uint32_t tape_ms(void)                    /* the loop's length: the TAPE quality and the record head's LENGTH */
+static void heads_from_engine(void)              /* where the heads are (sound.c moves them) */
 {
-    static const uint32_t FULL[3] = {7000u, 14000u, 28000u};
-    return FULL[glob[GP_TAPE]] * (uint32_t)recp[RP_LENGTH] / 100u;
+    uint32_t h;
+    for (h = 0; h < NHEAD; h++)
+        ui.pos[h] = head_q16(h);
 }
 
-/* the heads move while PLAY runs (the record head while REC is on): only the picture in 1a */
-static void move_heads(uint32_t dt)
+static uint8_t wave[BAR_W];                       /* the tape's level per column of the strip, 0..14 px */
+
+static uint32_t wave_read(void)                  /* the columns from the engine's peaks; returns their hash */
 {
-    uint32_t h, len = tape_ms();
-    if (dt > 100u)
-        dt = 100u;
-    for (h = 0; h < 3u; h++) {
-        int32_t d;
-        if (!ui.play)
-            continue;
-        d = (int32_t)((uint32_t)head[h][HP_SPEED] * dt * 65536u / (100u * len));
-        if (head[h][HP_DIR] == 1)
-            d = -d;
-        else if (head[h][HP_DIR] == 2) {
-            int32_t p = (int32_t)ui.pos[h] + d * ui.way[h];
-            if (p >= 65536 || p < 0) {
-                ui.way[h] = (int8_t)-ui.way[h];
-                p = p < 0 ? -p : 2 * 65535 - p;
-            }
-            ui.pos[h] = (uint32_t)p & 0xFFFFu;
-            continue;
-        }
-        ui.pos[h] = (ui.pos[h] + (uint32_t)d) & 0xFFFFu;
+    uint32_t x, h = 2166136261u;
+    for (x = 0; x < (uint32_t)BAR_W; x++) {
+        uint32_t pk = tape_peak(x, BAR_W);
+        wave[x] = (uint8_t)(pk ? 1u + pk * 14u / 256u : 0u);
+        h = (h ^ wave[x]) * 16777619u;
     }
-    if (ui.rec)
-        ui.pos[H_REC] = (ui.pos[H_REC] + dt * 65536u / len) & 0xFFFFu;
+    return h;
 }
 
 /* ------------------------------------------------------------- screens --- */
@@ -195,7 +183,6 @@ static void move_heads(uint32_t dt)
 #define HINT_Y 222
 #define HINT_H 18
 #define BAR_X 8
-#define BAR_W 224
 
 static uint32_t page_shown(void) { return ui.view == V_HOME ? 99u : ui.page; }
 
@@ -244,8 +231,17 @@ static void draw_tape(void)
     int32_t i;
     cv_begin(240, TAPE_H, T_BG);
     cv_frame(2, 0, 236, TAPE_H - 2, T_LINE);
-    cv_shade(BAR_X, 6, BAR_W, 30, 0, T_TEXT);    /* the tape: empty until 1b records on it */
-    cv_text_in(BAR_X, 13, BAR_W, &AF_S, "EMPTY TAPE", T_DIM, T_BG);
+    {                                            /* the tape: its level as bars about the middle, or dots if empty */
+        int32_t x, any = 0;
+        cv_shade(BAR_X, 6, BAR_W, 30, 0, T_TEXT);
+        for (x = 0; x < BAR_W; x++)
+            if (wave[x]) {
+                any = 1;
+                cv_rect(BAR_X + x, 21 - wave[x], 1, 2 * wave[x], (x & 1) ? T_MID : T_TEXT);
+            }
+        if (!any)
+            cv_text_in(BAR_X, 13, BAR_W, &AF_S, ui.rec ? "RECORDING" : "EMPTY TAPE", T_DIM, T_BG);
+    }
     for (i = 0; i < 4; i++) {                    /* the selected head last: on top */
         uint32_t k = order[i];
         if (k == ui.sel)
@@ -339,8 +335,16 @@ static const char *hint_text(void)
     static char b[40];
     if (flash_on())
         return ui.flash;
-    if (ui.view == V_HOME)
-        return "HOME: ALL HEADS   SELECT: HEAD";
+    if (ui.view == V_HOME) {                     /* the loop's length and the audio load */
+        str_cpy(b, "TAPE ", sizeof b);
+        num(b + 5, (int32_t)(tape_ms() / 1000u));
+        cat(b, ".", sizeof b);
+        num(b + str_len(b), (int32_t)(tape_ms() / 100u % 10u));
+        cat(b, " S   CPU ", sizeof b);
+        num(b + str_len(b), (int32_t)(audio_cpu_q8 * 100u / 256u));
+        cat(b, "%", sizeof b);
+        return b;
+    }
     if (ui.sel == H_REC && (ui.page == PG_GRAIN || ui.page == PG_DRIFT))
         return "PLAYHEADS ONLY: SELECT 1-3";
     str_cpy(b, "SCENE ", sizeof b);
@@ -378,7 +382,7 @@ static uint32_t tape_sig(void)
         h = fnv(h, (uint32_t)pos_x(ui.pos[i]));
     for (i = 0; i < 3u; i++)
         h = fnv(h, (uint32_t)head[i][HP_SIZE]);
-    return fnv(h, tape_ms());
+    return fnv(fnv(fnv(h, tape_ms()), ui.wave_sig), ui.rec);
 }
 
 static uint32_t row_sig(uint32_t r)
@@ -455,12 +459,17 @@ static void btn_down(uint32_t b)
         break;
     case B_REC:
         ui.rec ^= 1u;
-        flash(ui.rec ? "REC ON (TAPE: 1B)" : "REC OFF: FROZEN");
+        snd_rec = ui.rec;
+        flash(ui.rec ? "REC: PLAY KEYS ONTO THE TAPE" : "REC OFF: TAPE FROZEN");
         break;
-    case B_PLAY: ui.play ^= 1u; break;
+    case B_PLAY:
+        ui.play ^= 1u;
+        snd_play = ui.play;
+        break;
     case B_ARP:
         ui.hold ^= 1u;
-        flash(ui.hold ? "HOLD ON (SYNTH: 1B)" : "HOLD OFF");
+        snd_hold = ui.hold;
+        flash(ui.hold ? "HOLD ON" : "HOLD OFF");
         break;
     case B_SEQ: flash("SEQ: SOON"); break;
     case B_SAVE: flash("SAVE: SOON (MILESTONE 6)"); break;
@@ -491,16 +500,27 @@ static void knob_turn(uint32_t k, int32_t s)
         return;
     }
     if (d->fmt == F_ACT) {
-        if (s > 0)
-            flash("TAPE CLEARED (1B)");
+        if (s > 0) {
+            tape_clear();
+            flash("TAPE CLEARED");
+        }
         return;
     }
     if (d->fmt == F_SPEED)
         *v = speed_turn(*v, s, ui.snap);
     else
         *v = clamp16(*v + s * d->step, d->lo, d->hi);
-    if (ui.page == PG_GLOBAL && k == GP_VOLUME)
-        snd_vol = (uint8_t)*v;
+    if (ui.page == PG_GLOBAL && k == GP_TAPE && *v != ui.tape_q) {
+        char t[28];
+        ui.tape_q = (uint8_t)*v;
+        tape_mode(ui.tape_q, (uint32_t)recp[RP_LENGTH]);
+        str_cpy(t, "TAPE ", sizeof t);
+        cat(t, TAPEQ_OPT[ui.tape_q], sizeof t);
+        cat(t, ": NEW TAPE", sizeof t);
+        flash(t);
+    }
+    if (ui.sel == H_REC && ui.page == PG_HEAD && k == RP_LENGTH)
+        tape_length((uint32_t)*v);
 }
 
 static void encoders(void)
@@ -520,6 +540,7 @@ static void encoders(void)
             char t[28];
             int32_t n = ((int32_t)ui.preset + (s > 0 ? 1 : -1)) % (int32_t)NPRESET;
             ui.preset = (uint8_t)(n < 0 ? n + (int32_t)NPRESET : n);
+            snd_preset = ui.preset;
             str_cpy(t, "PRESET ", sizeof t);
             cat(t, PRESET_NAME[ui.preset], sizeof t);
             flash(t);
@@ -544,7 +565,6 @@ static void master_pot(void)                     /* the MASTER pot sets VOLUME o
     else if (a - ui.pot > POT_MOVE || ui.pot - a > POT_MOVE) {
         ui.pot = a;
         glob[GP_VOLUME] = clamp16(a * 100 / 1023, 0, 100);
-        snd_vol = (uint8_t)glob[GP_VOLUME];
     }
 }
 
@@ -568,15 +588,13 @@ static void leds(void)
 
 static void ui_init(void)
 {
-    uint32_t h;
     ui.pot = -1;
     ui.last_ms = fm1_ms;
-    for (h = 0; h < 3u; h++) {
-        ui.pos[h] = (uint32_t)(h * 2u + 1u) * 65536u / 7u;   /* spread over the tape */
-        ui.way[h] = 1;
-    }
-    ui.pos[H_REC] = 0;
-    snd_vol = (uint8_t)glob[GP_VOLUME];
+    ui.tape_q = (uint8_t)glob[GP_TAPE];
+    tape_mode(ui.tape_q, (uint32_t)recp[RP_LENGTH]);
+    snd_play = snd_rec = snd_hold = 0;
+    snd_preset = 0;
+    snd_oct = 0;
     flash(APP_NAME " " APP_VERSION);
 }
 
@@ -589,7 +607,8 @@ static void ui_frame(void)
             btn_down(b);
     encoders();
     master_pot();
-    move_heads(fm1_ms - ui.last_ms);
+    heads_from_engine();
+    ui.wave_sig = wave_read();
     ui.last_ms = fm1_ms;
     leds();
     screen();

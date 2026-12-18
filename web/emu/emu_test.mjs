@@ -31,12 +31,12 @@ ok(fb.some((c) => c !== bg), "boot: the screen drawn");
 ok(ex.web_sample_rate() === 44100, "sample rate 44100");
 ok(render(50) === 0, "silent with nothing held");
 
-ex.web_keys(1);
-const p = render(100);
-ok(p > 0.05 && p <= 0.5, `a key sounds (peak ${p.toFixed(3)})`);
+ex.web_keys(1);                              // (FM1ogene: PAD swells in over ~0.6 s, heard at DRY 30 %)
+const p = render(400);
+ok(p > 0.01 && p <= 0.5, `a key sounds (peak ${p.toFixed(3)})`);
 ok(leds()[14] === 1, "a key lights its LED");
 ex.web_keys(0);
-render(20);
+render(1400);                                // (PAD's release: ~2.5 s to silence)
 ok(render(20) === 0 && leds()[14] === 0, "released: silent, LED dark");
 
 ex.web_buttons(1 << 10);                     // PLAY
@@ -50,9 +50,9 @@ render(20);
 ok(ex.web_screen_draws() > draws, "a knob turned redraws");
 
 ex.web_midi(0x90, 69, 100);
-ok(render(50) > 0.05, "MIDI note-on sounds");
+ok(render(400) > 0.01, "MIDI note-on sounds");
 ex.web_midi(0x80, 69, 0);
-render(10);
+render(1400);
 ok(render(20) === 0, "MIDI note-off: silent");
 
 const t0 = performance.now();
