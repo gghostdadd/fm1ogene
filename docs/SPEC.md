@@ -84,14 +84,21 @@ The platform's start-up and recovery screens stay as they are.
   3 and 6 ×; FREE in steps of 0.01 × up to 2 ×, 0.02 × up to 4 ×, 0.05 × above). Grains: up to 4 per head
   overlapping (DENSITY 1–4, a new one every SIZE / DENSITY), SIZE 20–800 ms, each under a window whose fades are
   sin² halves (SHAPE 0: all fade, a Hann; 100: ~1 % fades, near-square; overlapping fades sum to 1, and a gain
-  brings the windows' sum back to ~1), started up to SPRAY % of a second of tape either side of the head
+  brings the windows' sum back to ~1), started around the head up to (SPRAY / 100)² of half the loop either side
+  (curved: 10 % stays within 1 % of it, 100 % reaches the whole tape)
   (wrapping round the loop), REVERSE % of them backwards, JITTER % of half an octave of random pitch each, FINE
   ±50 cents. DENSITY OFF: no grains, the head reads the tape where it is, travelling at SPEED (SCAN unused).
   DIRECTION FWD / REV / PING-PONG, LEVEL (glides ~25 ms), PAN;
   DRIFT: an LFO with RATE, DEPTH, TARGET (speed, position, level, pan) and WANDER (smooth randomness). Reading
   interpolates (linear in v1).
-- **Tape colour (FX):** SATURATE (soft clip on writing), WOW (slow pitch wobble of all heads), TONE (tilt filter on
-  the playheads' sum).
+- **Tape colour (FX), all neutral (0) by default:**
+  - SATURATE 0–100 %: on writing to the tape, straight up to a knee (0 dB at 0 down to −12 dB at 100) and then
+    bending smoothly to full scale; the new input is also driven up to 2× into it. Never louder than what goes in,
+    and the FEEDBACK path is not driven, so a frozen loop still fades.
+  - WOW 0–100 %: every head's pitch (grains and plain tape) wobbles, 0.8 × a 0.7 Hz swing + 0.2 × a 5.2 Hz flutter,
+    up to ±5 % at 100.
+  - TONE −50..+50: a tilt at ~800 Hz on the playheads' sum (not the dry synth). Dark takes away highs, bright takes
+    away lows, all of them at ±50; never louder.
 - **Output:** the playheads' sum, panned, plus the synth itself at DRY; VOLUME and the MASTER pot; a soft knee from
   −6 dB bends three loud heads into full scale instead of clipping.
 
@@ -133,6 +140,7 @@ Each milestone is installed and checked on the real FM-1 before the next starts.
    recording, playhead 1 at normal speed. Measure the CPU load on the unit.
 2. **Three playheads:** speed, direction, level, pan, the snapping modes.
 3. **Grains:** size, spray, shape, density; SCAN (travel apart from pitch); reverse, jitter, fine.
-4. **Tape:** feedback, record head page, saturate, wow, tone, the three quality settings.
+4. **Tape:** feedback, record head page, saturate, wow, tone, the three quality settings. Also SPRAY up to the
+   whole tape.
 5. **Drift:** the LFOs.
 6. **Scenes and MIDI:** saving, PRESETS, CCs, HOLD over MIDI; the HOME screen finished.

@@ -82,8 +82,8 @@ static const pdef_t REC_DEF[4] = {
     {"LENGTH", 10, 100, 100, 1, F_PCT, 0},    {"CLEAR", 0, 1, 0, 1, F_ACT, 0},
 };
 static const pdef_t TAPE_DEF[4] = {
-    {"FEEDBACK", 0, 100, 70, 1, F_PCT, 0},    {"SATURATE", 0, 100, 20, 1, F_PCT, 0},
-    {"WOW", 0, 100, 10, 1, F_PCT, 0},         {"TONE", -50, 50, 0, 1, F_SIGNED, 0},
+    {"FEEDBACK", 0, 100, 70, 1, F_PCT, 0},    {"SATURATE", 0, 100, 0, 1, F_PCT, 0},
+    {"WOW", 0, 100, 0, 1, F_PCT, 0},          {"TONE", -50, 50, 0, 1, F_SIGNED, 0},
 };
 static const pdef_t GLOB_DEF[4] = {
     {"TAPE", 0, 2, 1, 1, F_OPT, TAPEQ_OPT},   {"VOLUME", 0, 100, 80, 1, F_PCT, 0},

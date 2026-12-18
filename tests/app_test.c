@@ -841,8 +841,21 @@ static void grain_tests(void)
         lo = c0 < lo ? c0 : lo;
         hi = c0 > hi ? c0 : hi;
     }
-    check("SPRAY 100: grains start up to a second (of tape) around the head, spread wide",
-          hi - lo > 20000u && hi - lo <= 2u * 22050u + 2u && lo + 22051u >= (centre >> 12) && hi <= (centre >> 12) + 22051u);
+    check("SPRAY 100: grains start anywhere on the tape (spread over 90 % of the loop)",
+          hi - lo > eng.len * 9u / 10u && hi < eng.len);
+    head[0][HP_SPRAY] = 10;                             /* curved: low settings stay close */
+    grains_apply();
+    lo = 0xFFFFFFFFu;
+    hi = 0;
+    for (i = 0; i < 200u; i++) {
+        grains_reset();
+        grain_start(0, centre, 2048u, eng.len << 12);
+        c0 = eng.gr[0][0].pos >> 12;
+        lo = c0 < lo ? c0 : lo;
+        hi = c0 > hi ? c0 : hi;
+    }
+    check("SPRAY 10: close to the head (within 1 % of half the loop)",
+          hi - lo > 500u && lo + eng.len / 200u + 2u >= (centre >> 12) && hi <= (centre >> 12) + eng.len / 200u + 2u);
     head[0][HP_SPRAY] = 0;
     head[0][HP_REVERSE] = 50;
     head[0][HP_JITTER] = 100;
@@ -870,12 +883,13 @@ static void grain_tests(void)
     head[0][HP_REVERSE] = 0;
     head[0][HP_FINE] = 0;
 
-    head[0][HP_SPRAY] = 60;                             /* scattered grains, hard-edged: the fades keep it click-free */
-    head[0][HP_SHAPE] = 100;
+    head[0][HP_SPRAY] = 15;                             /* scattered grains, hard-edged: the fades keep it click-free */
+    head[0][HP_SHAPE] = 100;                            /* (SPRAY 15: +-3456 samples, inside the recording all along:
+                                                         * the recording's own edges are steps of their own) */
     head[0][HP_SIZE] = 30;
     head[0][HP_DENS] = 4;
     head[0][HP_SCAN] = 100;
-    eng.hp[0] = 0;
+    eng.hp[0] = (rp_keep / 4u) << 12;
     grains_reset();
     render(SEC / 2u);
     pk = peak(buf, SEC / 2u);
@@ -1179,6 +1193,198 @@ static void grain_screen(void)                          /* the grains drawn over
     check("PLAY off: no grain marks", !lane_has(0, 60, 255));
 }
 
+static int32_t sine_through_tone(int32_t tone_val, double hz)   /* TONE on a sine of 20000: its steady peak */
+{
+    static int32_t b[2u * CTL];
+    uint32_t i, j;
+    int32_t pk = 0;
+    double ph = 0.0;
+    tape[TP_TONE] = (int16_t)tone_val;
+    tape_apply();
+    eng.tlp[0] = eng.tlp[1] = 0;
+    for (i = 0; i < 2000u; i++) {                       /* ~1.5 s; the peak from the second half */
+        for (j = 0; j < CTL; j++) {
+            b[2u * j] = b[2u * j + 1u] = (int32_t)(20000.0 * sin(ph));
+            ph += 2.0 * 3.14159265358979 * hz / FS;
+        }
+        if (eng.tone_q)
+            tone(b, CTL);
+        if (i >= 1000u)
+            for (j = 0; j < 2u * CTL; j++)
+                pk = abs(b[j]) > pk ? abs(b[j]) : pk;
+    }
+    tape[TP_TONE] = 0;
+    tape_apply();
+    return pk;
+}
+
+static void record_loop_a4(int16_t sat)                 /* a 1.4 s loop (LENGTH 10) all of A4, recorded at SATURATE sat */
+{
+    snd_reset(0);
+    tape[TP_SATURATE] = sat;
+    tape_mode(1, 10);
+    glob[GP_DRY] = 0;
+    recp[RP_INPUT] = 100;
+    tape[TP_FEEDBACK] = 0;
+    host_midi(0x90, 69, 127);
+    render(SEC / 2u);
+    snd_rec = 1;
+    render(SEC * 2u);
+    snd_rec = 0;
+    host_midi(0x80, 69, 0);
+}
+
+static void tape_colour(void)                           /* milestone 4: SATURATE, WOW, TONE */
+{
+    int32_t x, prev, k, p0, p1, q0, lo_pk, hi_pk;
+    uint32_t i, ok = 1, w;
+    double f, fmin = 1e9, fmax = 0.0;
+    reset_ui();
+    check("TAPE colour starts neutral: SATURATE 0, WOW 0, TONE 0",
+          tape[TP_SATURATE] == 0 && tape[TP_WOW] == 0 && tape[TP_TONE] == 0);
+    press(B_FX);
+    detents(EN_K2, 1, 30);
+    detents(EN_K3, 1, 20);
+    detents(EN_K4, -1, 10);
+    check("FX: the knobs set SATURATE, WOW, TONE", tape[TP_SATURATE] > 0 && tape[TP_WOW] > 0 && tape[TP_TONE] < 0);
+
+    tape[TP_SATURATE] = 100;                            /* SATURATE: the curve itself */
+    tape_apply();
+    for (x = 0, prev = -1; x <= 70000; x += 7) {
+        k = saturate(x);
+        ok &= k >= prev && k <= x && k <= 32767 && saturate(-x) == -k;
+        prev = k;
+    }
+    check("SATURATE 100: never louder, rising, symmetric, at most full scale", ok);
+    check("SATURATE 100: straight below its knee (-12 dB: 8192), full scale from 57342",
+          eng.sat_t == 8192 && saturate(8000) == 8000 && saturate(8192) == 8192 && saturate(65534) == 32767 &&
+              saturate(57342) == 32767 && saturate(50000) < 32767);
+    check("SATURATE 100: smooth at the knee (slope ~1 just past it)", saturate(8192 + 100) >= 8192 + 99);
+    check("SATURATE 100: 0 dB in -> about -1.8 dB out (the bend)", saturate(32767) > 26000 && saturate(32767) < 27500);
+    tape[TP_SATURATE] = 0;
+    tape_apply();
+    check("SATURATE 0: off (no curve at all)", eng.sat_k == 0 && eng.sat_in == 256);
+
+    record_loop_a4(0);                                  /* the same loop at SATURATE 0 and 100 */
+    for (q0 = 0, i = 0; i < eng.len; i++)
+        q0 = abs(tape_rd(i)) > q0 ? abs(tape_rd(i)) : q0;
+    record_loop_a4(100);                                /* a loud loop (driven 2x in: past the knee), frozen with
+                                                         * FEEDBACK 95 and SATURATE 100 */
+    for (p0 = 0, i = 0; i < eng.len; i++)
+        p0 = abs(tape_rd(i)) > p0 ? abs(tape_rd(i)) : p0;
+    check("SATURATE 100: the input driven 2x and bent past the knee (below 2x the plain recording's peak)",
+          p0 > q0 * 3 / 2 && p0 < 2 * q0 - 200);
+    printf("   (recorded peak: SATURATE 0 %d, 100 %d)\n", q0, p0);
+    snd_rec = 1;
+    tape[TP_SATURATE] = 100;
+    recp[RP_INPUT] = 0;
+    tape[TP_FEEDBACK] = 95;
+    render(SEC / 2u);
+    for (p0 = 0, i = 0; i < eng.len; i++)
+        p0 = abs(tape_rd(i)) > p0 ? abs(tape_rd(i)) : p0;
+    render(SEC * 3u);                                  /* two passes or more round a 1.4 s loop */
+    for (p1 = 0, i = 0; i < eng.len; i++)
+        p1 = abs(tape_rd(i)) > p1 ? abs(tape_rd(i)) : p1;
+    check("SATURATE 100: the loud loop recorded past the knee, and frozen with FEEDBACK 95 it still fades",
+          p0 > 12000 && p0 <= 32767 && p1 < p0 * 95 / 100);
+    printf("   (frozen loop peak %d -> %d)\n", p0, p1);
+    snd_rec = 0;
+    tape[TP_SATURATE] = 0;
+
+    tape[TP_SATURATE] = 0;
+    record_loop_a4(0);                                  /* WOW: the heads' pitch wobbles */
+    play_from(0);
+    tape_like = 0;
+    head[0][HP_DENS] = 0;
+    tape[TP_WOW] = 100;
+    for (w = 0; w < 30u; w++) {                         /* 30 x 50 ms: over a whole 0.7 Hz swing */
+        render(SEC / 20u);
+        f = pitch(buf, SEC / 20u);
+        fmin = f < fmin ? f : fmin;
+        fmax = f > fmax ? f : fmax;
+    }
+    check("WOW 100: the pitch swings 4-12 % (440 Hz plain tape)", fmax / fmin > 1.04 && fmax / fmin < 1.12);
+    printf("   (WOW 100: %.1f .. %.1f Hz)\n", fmin, fmax);
+    fmin = 1e9;
+    fmax = 0.0;
+    head[0][HP_DENS] = 2;
+    head[0][HP_SCAN] = 100;
+    for (w = 0; w < 30u; w++) {
+        render(SEC / 20u);
+        f = pitch(buf, SEC / 20u);
+        fmin = f < fmin ? f : fmin;
+        fmax = f > fmax ? f : fmax;
+    }
+    check("WOW 100: grains wobble too, as much as tape (once, not twice)", fmax / fmin > 1.03 && fmax / fmin < 1.12);
+    printf("   (WOW 100, grains: %.1f .. %.1f Hz)\n", fmin, fmax);
+    tape[TP_WOW] = 0;
+    head[0][HP_DENS] = 0;
+    fmin = 1e9;
+    fmax = 0.0;
+    for (w = 0; w < 20u; w++) {
+        render(SEC / 20u);
+        f = pitch(buf, SEC / 20u);
+        fmin = f < fmin ? f : fmin;
+        fmax = f > fmax ? f : fmax;
+    }
+    check("WOW 0: steady pitch", fmax / fmin < 1.01);
+    render(SEC / 4u);                                   /* TONE on the heads themselves: 440 Hz, bright cuts it */
+    p0 = peak(buf, SEC / 4u);
+    tape[TP_TONE] = 50;
+    render(SEC / 4u);
+    render(SEC / 4u);
+    p1 = peak(buf, SEC / 4u);
+    tape[TP_TONE] = 0;
+    check("TONE +50 on the heads: 440 Hz well down", p1 < p0 * 7 / 10 && p1 > p0 / 5);
+    printf("   (heads at 440 Hz: TONE 0 %d, +50 %d)\n", p0, p1);
+    tape[TP_TONE] = -50;                                /* TONE on, off, the heads faded out, then on again: */
+    render(SEC / 4u);
+    tape[TP_TONE] = 0;
+    render(SEC / 4u);
+    head[0][HP_LEVEL] = 0;
+    render(SEC / 10u);
+    tape[TP_TONE] = -50;
+    render(CTL * 8u);
+    check("TONE back on with PLAY running: no burst from an old filter state", peak(buf, CTL * 8u) < 50);
+    head[0][HP_LEVEL] = 100;
+    printf("   (WOW 0: %.1f .. %.1f Hz)\n", fmin, fmax);
+    snd_play = 0;
+
+    p0 = sine_through_tone(0, 110.0);                   /* TONE: the heads' sum tilted at ~800 Hz */
+    lo_pk = sine_through_tone(-50, 110.0);
+    hi_pk = sine_through_tone(-50, 4000.0);
+    check("TONE -50 (dark): lows kept, highs cut", lo_pk > 19000 && hi_pk < 5500);
+    printf("   (TONE -50: 110 Hz %d, 4 kHz %d of 20000)\n", lo_pk, hi_pk);
+    lo_pk = sine_through_tone(50, 110.0);
+    hi_pk = sine_through_tone(50, 4000.0);
+    check("TONE +50 (bright): lows cut, highs kept", lo_pk < 4000 && hi_pk > 18000);
+    printf("   (TONE +50: 110 Hz %d, 4 kHz %d of 20000)\n", lo_pk, hi_pk);
+    lo_pk = sine_through_tone(-25, 4000.0);
+    hi_pk = sine_through_tone(25, 110.0);
+    check("TONE +-25: half way, never louder", lo_pk > 8000 && lo_pk < 14000 && hi_pk > 8000 && hi_pk < 14000 &&
+                                                 sine_through_tone(-25, 110.0) <= 20050);
+    check("TONE 0: untouched", p0 == 20000 || p0 == 19999);
+
+    snd_reset(0);                                       /* only the heads: the synth's dry sound keeps its highs */
+    glob[GP_DRY] = 100;
+    head[0][HP_LEVEL] = head[1][HP_LEVEL] = head[2][HP_LEVEL] = 0;
+    snd_play = 1;                                       /* (PLAY on, the heads silent) */
+    host_midi(0x90, 81, 100);
+    render(2u * SEC);                                   /* (past PAD's attack and decay) */
+    render(SEC / 2u);
+    p0 = peak(buf, SEC / 2u);
+    tape[TP_TONE] = -50;
+    render(SEC / 2u);
+    p1 = peak(buf, SEC / 2u);
+    host_midi(0x80, 81, 0);
+    tape[TP_TONE] = 0;
+    check("TONE: the dry synth not filtered, and turning TONE on makes no burst (no stale filter state)",
+          abs(p1 - p0) < p0 / 20);
+    snd_play = 0;
+    render(SEC);
+    reset_ui();
+}
+
 int main(void)
 {
     if (system("mkdir -p build/shots"))
@@ -1195,6 +1401,7 @@ int main(void)
     mute_solo();
     tape_mode_off();
     grain_screen();
+    tape_colour();
     puts(failed ? "APP TEST FAILED" : "app test passed");
     return failed ? 1 : 0;
 }
