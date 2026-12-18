@@ -7,9 +7,9 @@
  *  - the tape: one loop of mono audio in the pool. HI 16-bit at FS/2 (~7 s), MID 8-bit mu-law at FS/2 (~14 s), LO
  *    mu-law at FS/4 (~28 s); LENGTH shortens the loop. The record head writes synth x INPUT + old x FEEDBACK while
  *    REC is on (REC off: the tape is frozen).
- *  - the playheads: each reads the tape at its SPEED and DIRECTION (interpolated); playhead 1 sounds (LEVEL, PAN),
- *    2 and 3 only move until milestone 2. PLAY stops them.
- *  - out: synth x DRY + the playheads, x VOLUME.
+ *  - the playheads (3): each reads the tape at its SPEED and DIRECTION (interpolated), at its LEVEL and PAN. PLAY
+ *    stops them.
+ *  - out: synth x DRY + the playheads, x VOLUME, through a soft knee (three loud heads bend, not crack).
  * The main loop writes the snd_* fields and the parameters (data.c, aligned int16: no torn reads) and calls
  * tape_clear / tape_mode / tape_length (never the ISR). Fixed point: Q15 samples, phases in 2^32, no divides in the
  * sample loops. */
@@ -18,6 +18,7 @@
 #define NV 4u                    /* voices */
 #define SIN_BITS 11u
 #define SIN_N (1u << SIN_BITS)
+#define KNEE 16384               /* the output's soft knee starts here (-6 dB); full scale is reached 32768 above */
 #define VGAIN 9000               /* one voice's share of full scale, Q15 (4 voices at once can pass it: clamped) */
 #define FULL (1 << 24)           /* the amplitude envelope's top, Q24 */
 #define BLK_PER_S 1378u          /* blocks per 1000 s: FS / CTL = 1378.1 a second */
@@ -398,27 +399,21 @@ static void snd_audio(int32_t *out, uint32_t n)
     }
 
     /* the tape and the playheads */
+    for (j = 0; j < n; j++)                          /* the synth, dry */
+        out[2u * j] = out[2u * j + 1u] = syn[j] * dry >> 15;
     if (tape_on) {
-        uint32_t lq = eng.len << 12, inc[3], h, pos = eng.hp[0], sh = eng.div_sh, rec = snd_rec, play = snd_play;
-        int32_t in_g = recp[RP_INPUT] * 327, fb = tape[TP_FEEDBACK] * 327;
-        int32_t lvl = play ? head[0][HP_LEVEL] * 327 : 0, gl, gr;
-        uint32_t pan = (uint32_t)(head[0][HP_PAN] + 50);                 /* 0 .. 100 */
-        gl = SIN[(100u - pan) * 5243u >> 10] * lvl >> 15;            /* equal power: x 512 / 100 */
-        gr = SIN[pan * 5243u >> 10] * lvl >> 15;
-        for (h = 0; h < 3u; h++)
-            inc[h] = ((uint32_t)head[h][HP_SPEED] * 10486u >> 8) >> sh;  /* x 4096 / 100 */
-        if (eng.hp[0] >= lq || eng.hp[1] >= lq || eng.hp[2] >= lq)
-            heads_wrap(lq);
-        pos = eng.hp[0];
+        uint32_t lq = eng.len << 12, h, sh = eng.div_sh;
         if (eng.rp >= eng.len)
             eng.rp = 0;
-        for (j = 0; j < n; j++) {
-            int32_t s = 0, o;
-            if (rec) {                               /* the record head */
+        if (eng.hp[0] >= lq || eng.hp[1] >= lq || eng.hp[2] >= lq)
+            heads_wrap(lq);
+        if (snd_rec) {                               /* the record head */
+            int32_t in_g = recp[RP_INPUT] * 327, fb = tape[TP_FEEDBACK] * 327;
+            for (j = 0; j < n; j++) {
                 eng.in_acc += syn[j];
                 if (++eng.tick >> sh) {
                     uint32_t r = eng.rp;
-                    int32_t old = tape_rd(r), x, ax;
+                    int32_t old = tape_rd(r), x, ax, o;
                     x = (eng.in_acc >> sh) * in_g >> 15;
                     o = old * fb;
                     x += (o + (o < 0 ? 32767 : 0)) >> 15;     /* towards zero: a frozen loop fades to silence */
@@ -434,29 +429,41 @@ static void snd_audio(int32_t *out, uint32_t n)
                     eng.in_acc = 0;
                 }
             }
-            if (play) {                              /* playhead 1 */
-                uint32_t a = pos >> 12, b = a + 1u >= eng.len ? 0u : a + 1u;
-                int32_t s0 = tape_rd(a);
-                s = s0 + ((tape_rd(b) - s0) * (int32_t)(pos & 4095u) >> 12);
-                pos = head_step(0, pos, inc[0], lq);
+        }
+        if (snd_play)                                /* the three playheads, each into the mix */
+            for (h = 0; h < 3u; h++) {
+                uint32_t pos = eng.hp[h], inc = ((uint32_t)head[h][HP_SPEED] * 10486u >> 8) >> sh; /* x 4096/100 */
+                uint32_t pan = (uint32_t)(head[h][HP_PAN] + 50);             /* 0 .. 100 */
+                int32_t lvl = head[h][HP_LEVEL] * 327, gl, gr;
+                if (!lvl) {                          /* silent: it only moves */
+                    eng.hp[h] = head_step(h, pos, inc * n, lq);
+                    continue;
+                }
+                gl = SIN[(100u - pan) * 5243u >> 10] * lvl >> 15;        /* equal power: x 512 / 100 */
+                gr = SIN[pan * 5243u >> 10] * lvl >> 15;
+                for (j = 0; j < n; j++) {
+                    uint32_t a = pos >> 12, b = a + 1u >= eng.len ? 0u : a + 1u;
+                    int32_t s0 = tape_rd(a), s;
+                    s = s0 + ((tape_rd(b) - s0) * (int32_t)(pos & 4095u) >> 12);
+                    out[2u * j] += s * gl >> 15;
+                    out[2u * j + 1u] += s * gr >> 15;
+                    pos = head_step(h, pos, inc, lq);
+                }
+                eng.hp[h] = pos;
             }
-            o = syn[j] * dry >> 15;
-            out[2u * j] = o + (s * gl >> 15);
-            out[2u * j + 1u] = o + (s * gr >> 15);
-        }
-        if (play) {
-            eng.hp[0] = pos;
-            for (h = 1; h < 3u; h++)                 /* 2 and 3: moving, silent until milestone 2 */
-                eng.hp[h] = head_step(h, eng.hp[h], inc[h] * n, lq);
-        }
-    } else
-        for (j = 0; j < n; j++)
-            out[2u * j] = out[2u * j + 1u] = syn[j] * dry >> 15;
+    }
 
-    for (j = 0; j < 2u * n; j++) {                  /* VOLUME, then saturate to Q15 */
-        int32_t s = out[j];
-        s = s > 65535 ? 65535 : s < -65535 ? -65535 : s;
-        s = s * vol >> 15;
-        out[j] = s > 32767 ? 32767 : s < -32767 ? -32767 : s;
+    for (j = 0; j < 2u * n; j++) {                  /* VOLUME, then a soft knee into Q15 */
+        int32_t s = out[j], a;
+        s = s > 131071 ? 131071 : s < -131071 ? -131071 : s;
+        s = s * (vol >> 2) >> 13;
+        a = s < 0 ? -s : s;
+        if (a > KNEE) {                              /* above -6 dB: bends smoothly to full scale */
+            int32_t d = a - KNEE;
+            a = d >= 32768 ? 32767 : KNEE + d - (d * d >> 16);   /* slope 1 at the knee, 0 at full scale */
+            a = a > 32767 ? 32767 : a;
+            s = s < 0 ? -a : a;
+        }
+        out[j] = s;
     }
 }

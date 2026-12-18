@@ -532,8 +532,9 @@ static void record_a4(uint32_t quality)
     render(4u * SEC);
 }
 
-static void play_from(uint32_t q16_of_rec)              /* playhead 1 from where the record head was at q16 */
+static void play_from(uint32_t q16_of_rec)              /* playhead 1 alone from where the record head was at q16 */
 {
+    head[1][HP_LEVEL] = head[2][HP_LEVEL] = 0;
     head[0][HP_LEVEL] = 100;
     head[0][HP_PAN] = 0;
     eng.hp[0] = (uint32_t)((uint64_t)eng.len * q16_of_rec >> 16) << 12;
@@ -633,6 +634,78 @@ static void tape_tests(void)
     snd_play = 0;
 }
 
+static void solo(uint32_t h, uint32_t speed, uint32_t dir)   /* playhead h alone at the tape's start */
+{
+    uint32_t k;
+    for (k = 0; k < 3u; k++)
+        head[k][HP_LEVEL] = 0;
+    head[h][HP_LEVEL] = 100;
+    head[h][HP_PAN] = 0;
+    head[h][HP_SPEED] = (int16_t)speed;
+    head[h][HP_DIR] = (int16_t)dir;
+    eng.hp[h] = dir == 1u ? (eng.rp - 200u) << 12 : 0u;
+    snd_play = 1;
+}
+
+static void three_heads(void)
+{
+    uint32_t i, h, flips = 0;
+    int32_t one, three;
+    record_a4(1);
+    solo(1, 50, 0);
+    render(SEC / 4u);
+    check("playhead 2 alone: heard, at its own speed (0.50x: 220 Hz)", fabs(pitch(buf, SEC / 4u) - 220.0) < 2.2);
+    solo(2, 200, 0);
+    render(SEC / 8u);
+    check("playhead 3 alone: heard, at its own speed (2.00x: 880 Hz)", fabs(pitch(buf, SEC / 8u) - 880.0) < 8.8);
+    solo(1, 100, 1);
+    render(SEC / 8u);
+    check("playhead 2 REV: backwards, 440 Hz", fabs(pitch(buf, SEC / 8u) - 440.0) < 4.4);
+    solo(2, 100, 0);
+    head[2][HP_LEVEL] = 0;
+    render(SEC / 8u);
+    check("LEVEL 0: a head is silent (and still moves)", peak(buf, SEC / 8u / CTL * CTL) == 0 && eng.hp[2] > 0u);
+    solo(0, 100, 0);
+    head[1][HP_LEVEL] = 100;
+    head[1][HP_PAN] = 50;
+    head[0][HP_PAN] = -50;
+    head[1][HP_SPEED] = 200;
+    head[1][HP_DIR] = 0;
+    eng.hp[1] = 0;
+    render(SEC / 8u);
+    check("two heads panned apart: 1 left at 440 Hz, 2 right at 880 Hz",
+          fabs(pitch(buf, SEC / 8u) - 440.0) < 4.4 && fabs(pitch(buf + 1, SEC / 8u) - 880.0) < 8.8);
+    snd_play = 0;
+
+    /* a full-scale tone on the 16-bit tape: one head, then three on the same spot */
+    snd_reset(0);
+    tape_mode(0, 100);
+    glob[GP_DRY] = 0;
+    for (i = 0; i < 22050u; i++)
+        tape_wr(i, SIN[(uint32_t)((uint64_t)i * 440u * SIN_N / 22050u) % SIN_N] * 30000 / 32767);
+    solo(0, 100, 0);
+    render(SEC / 4u);
+    one = peak(buf, SEC / 4u);
+    check("one head at full level, centre: ~0.71 x 30000, a little bent by the knee", one > 20700 && one < 21000);
+    for (h = 0; h < 3u; h++) {
+        head[h][HP_LEVEL] = 100;
+        head[h][HP_PAN] = 0;
+        head[h][HP_SPEED] = 100;
+        head[h][HP_DIR] = 0;
+        eng.hp[h] = 0;
+    }
+    render(SEC / 4u);
+    three = peak(buf, SEC / 4u);
+    for (i = 0; i < SEC / 4u / CTL * CTL; i++) {         /* the mix follows the tone's sign: no wrap-around */
+        int32_t want = SIN[(uint32_t)((uint64_t)(i / 2u) * 440u * SIN_N / 22050u) % SIN_N];
+        if ((want > 3000 && buf[2u * i] < 0) || (want < -3000 && buf[2u * i] > 0))
+            flips++;
+    }
+    check("three heads at full level: louder, never past full scale, no wrap-around",
+          three > one && three <= 32767 && flips == 0u);
+    snd_play = 0;
+}
+
 static void tape_screen(void)                           /* the strip shows what was recorded */
 {
     reset_ui();
@@ -662,6 +735,7 @@ int main(void)
     controls();
     synth();
     tape_tests();
+    three_heads();
     tape_screen();
     puts(failed ? "APP TEST FAILED" : "app test passed");
     return failed ? 1 : 0;
