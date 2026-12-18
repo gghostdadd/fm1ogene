@@ -31,7 +31,11 @@ The FM-1 has no audio input: the synth is the only source.
 | ARP | HOLD: the held notes latch and keep sounding (a drone for the tape) until ARP again |
 | SEQ | SOON (spare in v1) |
 | SAVE | saves the current state into the selected scene |
-| MASTER pot | output level |
+| MASTER pot | output level (sets VOLUME once moved) |
+
+**Button lights:** every button glows faintly all the time so its label can be read in the dark; the active ones are
+fully lit (the page's button, or HOME; REC, PLAY and ARP while on). The note keys light only while held. The LEDs are
+one colour, so "active" is shown by brightness.
 
 With the record head selected, EDIT shows its page instead: INPUT (synth level onto the tape), FEEDBACK, LENGTH
 (the loop's length, up to the tape), CLEAR (turn right to erase the tape).
@@ -66,8 +70,9 @@ The platform's start-up and recovery screens stay as they are.
 
   ADPCM would be longer but cannot be read backwards or from any point cheaply, so it is left out.
 - **Record head:** writes input × INPUT + old tape × FEEDBACK (sound-on-sound); REC off writes nothing.
-- **Playheads (3):** each reads the tape in grains: SPEED −2 .. +2 (snapped per SCL: octaves ±1/2 ×, ±2 ×; fifths
-  add ×1.5 and ×0.75; FREE is continuous), DIRECTION FWD / REV / PING-PONG, LEVEL, PAN; grains SIZE 20–800 ms,
+- **Playheads (3):** each reads the tape in grains: SPEED 0.25 × .. 2.00 × (a magnitude: DIRECTION gives the way;
+  snapped per SCL: octaves 0.25 / 0.5 / 1 / 2 ×; fifths add 0.38, 0.75 and 1.5 ×; FREE in steps of 0.01 ×),
+  DIRECTION FWD / REV / PING-PONG, LEVEL, PAN; grains SIZE 20–800 ms,
   SPRAY (random offset around the head), SHAPE (soft Hann .. near-square), DENSITY (overlapping grains, 1–4);
   DRIFT: an LFO with RATE, DEPTH, TARGET (speed, position, level, pan) and WANDER (smooth randomness). Reading
   interpolates (linear in v1).

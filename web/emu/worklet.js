@@ -46,7 +46,9 @@ if (typeof registerProcessor === "function") {
 
     publish() {
       const ex = this.ex, mem = ex.memory.buffer, msg = { type: "frame" }, transfer = [];
-      const leds = new Uint8Array(mem, ex.web_leds(), 41).slice();
+      const leds = new Uint8Array(82);                 // 0..40 lit, 41..81 the dim glow
+      leds.set(new Uint8Array(mem, ex.web_leds(), 41));
+      if (ex.web_glow) leds.set(new Uint8Array(mem, ex.web_glow(), 41), 41);
       const key = leds.join("");
       if (key !== this.sentLeds) {
         this.sentLeds = key;

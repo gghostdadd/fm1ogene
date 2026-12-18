@@ -33,6 +33,7 @@ static volatile struct {
     int16_t enc_steps[FM1_NENC]; /* + = clockwise, matrix encoder ids */
 } fm1_in;
 static uint8_t host_led[41];
+static uint8_t host_glow[41];    /* the dim glow (fm1_led_glow) per key id */
 static int32_t fm1_enc_take(uint32_t e)
 {
     int32_t s = fm1_in.enc_steps[e];
@@ -43,6 +44,11 @@ static void fm1_led_key(uint32_t id, int on)
 {
     if (id < sizeof host_led)
         host_led[id] = (uint8_t)(on != 0);
+}
+static void fm1_led_glow(uint32_t id, int on)
+{
+    if (id < sizeof host_glow)
+        host_glow[id] = (uint8_t)(on != 0);
 }
 /* the rest of the HAL's input and LED calls an app may use (hal/fm1_input.h, fm1_adc.h), as plain state */
 static __attribute__((unused)) uint8_t fm1_led[FM1_NCOL], fm1_led_dim[FM1_NCOL], fm1_led_breath[FM1_NCOL],
