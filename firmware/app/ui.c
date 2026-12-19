@@ -33,7 +33,14 @@ static struct {
     uint8_t home_used;           /* a key was tapped while HOME was held: its release does not change the view */
     uint8_t tap_h;               /* the last head tapped (double tap: solo), 0xFF: none */
     uint32_t tap_ms, last_notes;
+    uint8_t saving, save_to;     /* SAVE is held: where its release will save (PRESETS picks) */
+    uint8_t loading;             /* a scene waits for the heads to fade out, since load_ms */
+    uint8_t unsaved;             /* something differs from the scene as loaded or saved */
+    uint8_t cc_n[NCC], cc_hold_n;    /* the MIDI CCs acted on (sound.c's counts) */
+    uint32_t load_ms;
 } ui;
+
+#define LOAD_MS 40u      /* the heads' 25 ms fade and a frame to spare */
 
 #define TAP2_MS 350u     /* two taps of one key within this: solo */
 static const uint8_t MUTE_KEY[3] = {0, 2, 4};   /* HOME held: the first three white keys (F3 G3 A3) mute heads 1-3 */
@@ -244,9 +251,11 @@ static void draw_header(void)
     int32_t x;
     cv_begin(240, HEAD_H, T_BG);
     cv_rect(4, 5, 8, 8, syn_page() ? T_TEXT : head_col(ui.sel));
-    if (ui.view == V_HOME)
-        str_cpy(t, "HOME", sizeof t);
-    else if (syn_page()) {                      /* SYNTH PAD */
+    if (ui.view == V_HOME) {                    /* SCENE 3*: the overview is of the scene */
+        str_cpy(t, "SCENE ", sizeof t);
+        num(t + 6, ui.scene + 1);
+        cat(t, ui.unsaved ? "*" : "", sizeof t);
+    } else if (syn_page()) {                      /* SYNTH PAD */
         str_cpy(t, "SYNTH ", sizeof t);
         cat(t, PRESET_NAME[cur_preset], sizeof t);
     } else {
@@ -425,6 +434,13 @@ static void draw_row(uint32_t r)
 static const char *hint_text(void)
 {
     static char b[40];
+    if (ui.saving) {                             /* SAVE held */
+        str_cpy(b, "SAVE TO ", sizeof b);
+        num(b + 8, ui.save_to + 1);
+        cat(b, scene_used >> ui.save_to & 1u ? " (USED)" : " (EMPTY)", sizeof b);
+        cat(b, "  PRESETS: PICK", sizeof b);
+        return b;
+    }
     if (flash_on())
         return ui.flash;
     if (home_held())
@@ -447,7 +463,7 @@ static const char *hint_text(void)
         return ui.page == PG_HEAD ? "PLAYHEAD 1 OF 2   EDIT: MORE" : "PLAYHEAD 2 OF 2   EDIT: BACK";
     str_cpy(b, "SCENE ", sizeof b);
     num(b + 6, ui.scene + 1);
-    cat(b, "   ", sizeof b);
+    cat(b, ui.unsaved ? "*  " : "   ", sizeof b);   /* *: changed since it was loaded or saved */
     cat(b, PRESET_NAME[ui.preset], sizeof b);
     cat(b, "   OCT ", sizeof b);
     if (ui.oct > 0)
@@ -469,7 +485,7 @@ static void draw_hint(void)
 static uint32_t head_sig(void)
 {
     uint32_t h = fnv(fnv(2166136261u, ui.sel), cur_preset);
-    h = fnv(fnv(fnv(h, page_shown()), ui.snap), ui.rec | ui.play << 1 | ui.hold << 2);
+    h = fnv(fnv(fnv(h, page_shown()), ui.snap), ui.rec | ui.play << 1 | ui.hold << 2 | ui.unsaved << 3 | ui.scene << 4);
     return h;
 }
 
@@ -543,6 +559,104 @@ static void go_page(uint32_t pg)
     ui.view = V_PAGE;
 }
 
+static void scene_load(void)                     /* the scene chosen, now (the heads are silent) */
+{
+    static scene_t s;
+    char t[28];
+    ui.loading = 0;
+    if (!scene_read(ui.scene, &s)) {
+        scene_used &= (uint8_t)~(1u << ui.scene);
+        str_cpy(t, "SCENE ", sizeof t);
+        num(t + 6, ui.scene + 1);
+        cat(t, " DAMAGED: NOT LOADED", sizeof t);
+        flash(t);
+        return;
+    }
+    scene_put(&s);
+    ui.preset = s.preset;
+    ui.mute = s.mute;
+    ui.solo = -1;
+    scene_kept = s;
+}
+
+static void scene_turn(int32_t s)                /* PRESETS: the next scene; with SAVE held, where to save */
+{
+    uint8_t *at = ui.saving ? &ui.save_to : &ui.scene;
+    char t[28];
+    *at = (uint8_t)((*at + (s > 0 ? 1u : NSCENE - 1u)) % NSCENE);
+    if (ui.saving)
+        return;                                  /* (the hint line says which) */
+    ui.loading = scene_used >> ui.scene & 1u;    /* an empty one keeps the sound: something to save there */
+    ui.load_ms = fm1_ms;
+    str_cpy(t, "SCENE ", sizeof t);
+    num(t + 6, ui.scene + 1);
+    cat(t, ui.loading ? "" : " EMPTY: SOUND KEPT", sizeof t);
+    flash(t);
+}
+
+static void settings_take(settings_t *g)
+{
+    memcpy(g->glob, glob, sizeof g->glob);
+    g->scene = ui.scene;
+    g->snap = ui.snap;
+    g->oct = ui.oct;
+    g->zero = 0;
+}
+
+static void scene_save(void)                     /* SAVE let go: the scene, then the settings if they changed (the
+                                                  * sound pauses ~50 ms for each: the flash) */
+{
+    static scene_t s;
+    settings_t g;
+    char t[28];
+    ui.saving = 0;
+    scene_take(&s, ui.mute);
+    if (store_save(SLOT_SCENE + ui.save_to, APP_ID, &s, sizeof s)) {
+        flash("SAVE FAILED: NOT SAVED");
+        return;
+    }
+    ui.scene = ui.save_to;
+    scene_used |= (uint8_t)(1u << ui.scene);
+    scene_kept = s;
+    settings_take(&g);
+    if (memcmp(&g, &settings_kept, sizeof g)) {
+        if (store_save(SLOT_SETTINGS, APP_ID, &g, sizeof g)) {
+            flash("SCENE SAVED, SETTINGS NOT");
+            return;
+        }
+        settings_kept = g;
+    }
+    str_cpy(t, "SCENE ", sizeof t);
+    num(t + 6, ui.scene + 1);
+    cat(t, " SAVED", sizeof t);
+    flash(t);
+}
+
+static void ui_load(void)                        /* boot, before the audio: the settings, then their scene */
+{
+    static scene_t s;
+    settings_t g;
+    uint32_t i;
+    scene_used = 0;
+    for (i = 0; i < NSCENE; i++)
+        scene_used |= (uint8_t)(scene_read(i, &s) << i);
+    settings_take(&g);
+    if (store_load(SLOT_SETTINGS, APP_ID, &g, sizeof g) > 0) {
+        settings_kept = g;
+        for (i = 0; i < 4u; i++)
+            glob[i] = in_range(&GLOB_DEF[i], g.glob[i]);
+        ui.scene = g.scene < NSCENE ? g.scene : 0u;
+        ui.snap = g.snap < NSNAP ? g.snap : 0u;
+        ui.oct = (int8_t)clamp16(g.oct, -2, 2);
+        snd_oct = ui.oct;
+    } else
+        memset(&settings_kept, 0xFF, sizeof settings_kept);   /* (none: the first save writes them) */
+    if (scene_used >> ui.scene & 1u)
+        scene_load();
+    ui.tape_q = (uint8_t)glob[GP_TAPE];
+    tape_mode(ui.tape_q, (uint32_t)recp[RP_LENGTH]);
+}
+
 static void btn_down(uint32_t b)
 {
     char t[28];
@@ -579,7 +693,12 @@ static void btn_down(uint32_t b)
         flash(ui.hold ? "HOLD ON" : "HOLD OFF");
         break;
     case B_SEQ: go_page(syn_page() && ui.page == PG_SYN1 ? PG_SYN2 : PG_SYN1); break;   /* SYNTH 1, 2, 1 .. */
-    case B_SAVE: flash("SAVE: SOON (MILESTONE 6)"); break;
+    case B_SAVE:                                 /* (saves when let go: PRESETS may pick another scene first) */
+        if (ui.loading)
+            scene_load();                        /* (turned a moment ago: that one, not what it replaces) */
+        ui.saving = 1;
+        ui.save_to = ui.scene;
+        break;
     case B_OCTDN:
     case B_OCTUP:
         if (panel_held(B_OCTDN) && panel_held(B_OCTUP))
@@ -629,7 +748,23 @@ static void home_keys(void)                      /* HOME: held with keys, mute a
             if (down >> MUTE_KEY[k] & 1u)
                 head_tap(k);
     }
-    snd_heads = (uint8_t)(ui.solo >= 0 ? 1u << ui.solo : 7u & ~ui.mute);
+}
+
+static void knob_set(uint32_t k, int32_t v)      /* knob k of the page shown now holds v: what follows from it */
+{
+    if (syn_page())
+        synth_apply(cur_preset);                 /* heard from the next block */
+    if (ui.page == PG_GLOBAL && k == GP_TAPE && v != ui.tape_q) {
+        char t[28];
+        ui.tape_q = (uint8_t)v;
+        tape_mode(ui.tape_q, (uint32_t)recp[RP_LENGTH]);
+        str_cpy(t, "TAPE ", sizeof t);
+        cat(t, TAPEQ_OPT[ui.tape_q], sizeof t);
+        cat(t, ": NEW TAPE", sizeof t);
+        flash(t);
+    }
+    if (ui.sel == H_REC && ui.page == PG_HEAD && k == RP_LENGTH)
+        tape_length((uint32_t)v);
 }
 
 static void knob_turn(uint32_t k, int32_t s)
@@ -657,19 +792,39 @@ static void knob_turn(uint32_t k, int32_t s)
         *v = time_turn(*v, s, d);
     else
         *v = clamp16(*v + s * d->step, d->lo, d->hi);
-    if (syn_page())
-        synth_apply(cur_preset);                 /* heard from the next block */
-    if (ui.page == PG_GLOBAL && k == GP_TAPE && *v != ui.tape_q) {
-        char t[28];
-        ui.tape_q = (uint8_t)*v;
-        tape_mode(ui.tape_q, (uint32_t)recp[RP_LENGTH]);
-        str_cpy(t, "TAPE ", sizeof t);
-        cat(t, TAPEQ_OPT[ui.tape_q], sizeof t);
-        cat(t, ": NEW TAPE", sizeof t);
-        flash(t);
+    knob_set(k, *v);
+}
+
+static void cc_poll(void)                        /* the MIDI CCs that came (sound.c midi_msg) */
+{
+    uint32_t i;
+    for (i = 0; i < NCC; i++) {
+        uint32_t n = cc_n[i], c;
+        const pdef_t *d;
+        int16_t *v;
+        if (n == ui.cc_n[i])
+            continue;
+        ui.cc_n[i] = (uint8_t)n;                 /* (the count first: a newer value is taken now or next frame) */
+        c = cc_val[i];
+        if (i >= 4u) {                           /* CC 24-26: the playheads' LEVEL, on any page */
+            head[i - 4u][HP_LEVEL] = cc_value(&HEAD_DEF[HP_LEVEL], c, 0);
+            continue;
+        }
+        d = pdef(ui.sel, ui.page, i);            /* CC 20-23: the knobs of the page shown */
+        v = pval(ui.sel, ui.page, i);
+        if (ui.view == V_HOME || !d || !v)
+            continue;
+        if (d->fmt == F_ACT || d->fmt == F_CH || (ui.page == PG_GLOBAL && i == GP_TAPE)) {
+            flash("NOT OVER MIDI: USE THE KNOB");   /* a fader's sweep would wipe the tape or lose the channel */
+            continue;
+        }
+        *v = cc_value(d, c, ui.snap);
+        knob_set(i, *v);
     }
-    if (ui.sel == H_REC && ui.page == PG_HEAD && k == RP_LENGTH)
-        tape_length((uint32_t)*v);
+    if (cc_hold_n != ui.cc_hold_n) {             /* CC 64: the ISR has set HOLD, the screen follows */
+        ui.cc_hold_n = cc_hold_n;
+        ui.hold = snd_hold;
+    }
 }
 
 static void encoders(void)
@@ -695,13 +850,7 @@ static void encoders(void)
             cat(t, PRESET_NAME[ui.preset], sizeof t);
             flash(t);
         } else if (e == EN_PRESET) {
-            char t[28];
-            int32_t n = ((int32_t)ui.scene + (s > 0 ? 1 : -1)) % (int32_t)NSCENE;
-            ui.scene = (uint8_t)(n < 0 ? n + (int32_t)NSCENE : n);
-            str_cpy(t, "SCENE ", sizeof t);
-            num(t + 6, ui.scene + 1);
-            cat(t, " (LOAD: M6)", sizeof t);
-            flash(t);
+            scene_turn(s);
         } else
             knob_turn(e - EN_K1, s);
     }
@@ -728,7 +877,8 @@ static void leds(void)
             on = b == PAGE_BTN[ui.page];
         else
             on = b == B_HOME;
-        on |= (b == B_REC && ui.rec) || (b == B_PLAY && ui.play) || (b == B_ARP && ui.hold);
+        on |= (b == B_REC && ui.rec) || (b == B_PLAY && ui.play) || (b == B_ARP && ui.hold) ||
+              (b == B_SAVE && ui.saving);
         fm1_led_key(panel.btn[b], on);       /* active: fully lit */
         fm1_led_glow(panel.btn[b], 1);       /* every button glows faintly, so its label reads in the dark */
     }
@@ -741,6 +891,7 @@ static void leds(void)
 
 static void ui_init(void)
 {
+    uint32_t i;
     ui.pot = -1;
     ui.last_ms = fm1_ms;
     ui.tape_q = (uint8_t)glob[GP_TAPE];
@@ -753,23 +904,43 @@ static void ui_init(void)
     snd_preset = 0;
     cur_preset = 0;
     snd_oct = 0;
+    for (i = 0; i < NCC; i++)
+        ui.cc_n[i] = cc_n[i];
+    ui.cc_hold_n = cc_hold_n;
+    scene_take(&scene_kept, 0);                  /* (nothing unsaved yet) */
+    scene_def = scene_kept;                      /* (the defaults: ui_load comes after) */
     flash(APP_NAME " " APP_VERSION);
 }
 
 static void ui_frame(void)
 {
+    static scene_t now;
     uint32_t pressed = fm1_in.buttons & ~ui.last_buttons, b;
     uint32_t released = ui.last_buttons & ~fm1_in.buttons;
     ui.last_buttons = fm1_in.buttons;
     for (b = 0; b < NB; b++)
-        if (pressed & panel_mask(b))
-            btn_down(b);
+        if (pressed & panel_mask(b)) {
+            if (ui.saving && b != B_SAVE) {      /* SAVE held, another button: it only calls the save off */
+                ui.saving = 0;
+                ui.home_used = 1;
+                flash("SAVE CANCELLED");
+            } else
+                btn_down(b);
+        }
+    if ((released & panel_mask(B_SAVE)) && ui.saving)
+        scene_save();
     if ((released & panel_mask(B_HOME)) && !ui.home_used)
         ui.view = ui.view == V_HOME ? V_PAGE : V_HOME;
     home_keys();
     encoders();
+    cc_poll();
     master_pot();
+    if (ui.loading && fm1_ms - ui.load_ms >= LOAD_MS)
+        scene_load();
+    scene_take(&now, ui.mute);
+    ui.unsaved = memcmp(&now, &scene_kept, sizeof now) != 0;
     grains_apply();
+    snd_heads = (uint8_t)(ui.loading ? 0u : ui.solo >= 0 ? 1u << ui.solo : 7u & ~ui.mute);   /* a scene comes: fade out first */
     heads_from_engine();
     ui.wave_sig = wave_read();
     ui.last_ms = fm1_ms;

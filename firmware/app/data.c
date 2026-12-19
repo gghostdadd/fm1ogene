@@ -185,6 +185,20 @@ static void data_defaults(void)
     }
 }
 
+/* a MIDI CC's 0 .. 127 as a value of d: both ends reached; SPEED even in octaves and snapped, SCAN and the times finer
+ * at the low end */
+static int16_t cc_value(const pdef_t *d, uint32_t c, uint32_t snap)
+{
+    int32_t span = d->hi - d->lo, v = (int32_t)c;
+    if (d->fmt == F_SPEED) {                                  /* 25 x 2^(5 c / 127), straight within an octave */
+        int32_t o = v * 5 / 127, r = v * 5 % 127;
+        return snap_speed((25 << o) * (127 + r) / 127, snap);
+    }
+    if (d->fmt == F_SCAN || d->fmt == F_TIME)
+        return (int16_t)(d->lo + span * (v * v) / 16129);
+    return (int16_t)(d->lo + (span * v + 63) / 127);
+}
+
 /* page pg's knob k for head h: its definition and its value (FEEDBACK on the record head's page is TAPE's) */
 static const pdef_t *pdef(uint32_t h, uint32_t pg, uint32_t k)
 {

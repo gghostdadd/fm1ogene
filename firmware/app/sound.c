@@ -147,6 +147,9 @@ static struct {
 
 static volatile int8_t snd_oct;          /* main loop -> ISR: the keys' octave, -2 .. 2 */
 static volatile uint8_t snd_play, snd_rec, snd_hold, snd_preset;
+/* MIDI CC, ISR -> main loop: the value, then its count goes up; the main loop acts when a count has moved (cc_poll) */
+#define NCC 7u                           /* CC 20-23: KNOB 1-4 on the page shown; 24-26: playhead 1-3 LEVEL */
+static volatile uint8_t cc_val[NCC], cc_n[NCC], cc_hold_n;   /* (CC 64, HOLD, acts here: snd_hold) */
 static volatile uint8_t snd_heads = 7u;  /* main loop -> ISR: the heads heard (bit h), from mute and solo */
 
 /* --------------------------------------------------------------- tables --- */
@@ -409,7 +412,10 @@ static void note_off(uint32_t note, uint32_t key)
 static __attribute__((noinline)) void midi_msg(uint32_t pkt)
 {
     uint32_t st = (pkt >> 8) & 0xF0u, ch = (pkt >> 8) & 0x0Fu, d1 = (pkt >> 16) & 0x7Fu, d2 = (pkt >> 24) & 0x7Fu, i;
-    if (pkt == MIDI_LOST) {                          /* a broken stream: every MIDI note released */
+    int lost = pkt == MIDI_LOST;                     /* a broken stream: every MIDI note released */
+    if (!lost && glob[GP_MIDICH] && ch + 1u != (uint32_t)glob[GP_MIDICH])
+        return;
+    if (lost || (st == 0xB0u && (d1 == 120u || d1 == 123u))) {   /* (so do ALL SOUND OFF, ALL NOTES OFF) */
         for (i = 0; i < NV; i++)
             if (eng.v[i].key == 0xFFu && eng.v[i].st != E_OFF) {
                 eng.v[i].down = 0;
@@ -417,8 +423,16 @@ static __attribute__((noinline)) void midi_msg(uint32_t pkt)
             }
         return;
     }
-    if (glob[GP_MIDICH] && ch + 1u != (uint32_t)glob[GP_MIDICH])
+    if (st == 0xB0u) {
+        if (d1 - 20u < NCC) {
+            cc_val[d1 - 20u] = (uint8_t)d2;
+            cc_n[d1 - 20u]++;
+        } else if (d1 == 64u) {                      /* (here, in order with the notes around it) */
+            snd_hold = d2 >= 64u;
+            cc_hold_n++;
+        }
         return;
+    }
     if (st == 0x90u && d2)
         note_on(d1, 0xFFu);
     else if (st == 0x80u || st == 0x90u)

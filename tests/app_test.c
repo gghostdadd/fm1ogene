@@ -1629,6 +1629,353 @@ static void drift_tests(void)                           /* milestone 5: an LFO p
     reset_ui();
 }
 
+static void power_cycle(void)                           /* the RAM gone, the flash kept */
+{
+    memset(&ui, 0, sizeof ui);
+    memset(head, 0x55, sizeof head);
+    memset(synp, 0x55, sizeof synp);
+    memset(tape, 0x55, sizeof tape);
+    memset(recp, 0x55, sizeof recp);
+    memset(glob, 0x55, sizeof glob);
+    scene_used = 0;
+    fm1_in.notes = fm1_in.buttons = 0;
+    host_boot();
+    frames(1);
+}
+
+static void odd_values(uint32_t seed)                   /* every stored value somewhere in its range, by seed */
+{
+    uint32_t h, i;
+#define ODD(d) (int16_t)((d).lo + (int32_t)((seed = seed * 1664525u + 1013904223u) >> 8) % ((d).hi - (d).lo + 1))
+    for (h = 0; h < 3u; h++)
+        for (i = 0; i < NHP; i++)
+            head[h][i] = ODD(HEAD_DEF[i]);
+    recp[RP_INPUT] = ODD(REC_DEF[RP_INPUT]);
+    recp[RP_LENGTH] = ODD(REC_DEF[RP_LENGTH]);
+    for (i = 0; i < 4u; i++)
+        tape[i] = ODD(TAPE_DEF[i]);
+    for (h = 0; h < NPRESET; h++)
+        for (i = 0; i < NSP; i++)
+            synp[h][i] = ODD(SYN_DEF[i]);
+    cur_preset = ui.preset = snd_preset = (uint8_t)(seed >> 9 & 7u);
+    ui.mute = (uint8_t)(1u + (seed >> 13) % 6u);
+#undef ODD
+}
+
+static void scene_to(uint32_t n)                        /* PRESETS turned up to scene n (0 ..), loaded */
+{
+    while (ui.scene != n)
+        detents(EN_PRESET, 1, 1);
+    frames(5);
+}
+
+static void scene_tests(void)                           /* milestone 6: SAVE, PRESETS, the flash */
+{
+    static scene_t a, b, now;
+    static uint8_t keep[0x1000];
+    int16_t live[3 * NHP + 8 + NPRESET * NSP], *l = live;   /* the live values themselves, not through scene_take */
+    settings_t g;
+    uint32_t er, i, ok, off;
+    int32_t pk;
+    host_nor_erase();
+    power_cycle();
+    check("a new unit: scene 1, the defaults, nothing unsaved", ui.scene == 0 && scene_used == 0 && !ui.unsaved &&
+                                                                    head[0][HP_SPEED] == 100 && glob[GP_VOLUME] == 80);
+    odd_values(1);
+    frames(1);
+    scene_take(&a, ui.mute);
+    memcpy(l, head, sizeof head);
+    memcpy(l + 3 * NHP, recp, sizeof recp);
+    memcpy(l + 3 * NHP + 4, tape, sizeof tape);
+    memcpy(l + 3 * NHP + 8, synp, sizeof synp);
+    press(B_HOME);
+    ui.flash_until = fm1_ms;
+    frames(1);
+    check("edited: unsaved", ui.unsaved);
+    host_png("build/shots/scene_unsaved.png");
+    press(B_HOME);
+    er = host_erases;
+    press(B_SAVE);
+    check("SAVE: scene 1 and the settings written (2 erases), said, nothing unsaved",
+          host_erases == er + 2u && scene_used == 1u && !ui.unsaved && str_eq(hint_text(), "SCENE 1 SAVED"));
+    press(B_SAVE);
+    check("SAVE again: only the scene (the settings have not changed)", host_erases == er + 3u);
+    power_cycle();
+    scene_take(&now, ui.mute);
+    check("power cycle: scene 1 back, every value", !memcmp(&now, &a, sizeof a) && ui.scene == 0 && !ui.unsaved &&
+                                                        ui.preset == a.preset && snd_preset == a.preset);
+    check("power cycle: the live values: playheads, record head, TAPE, every synth edit",
+          !memcmp(l, head, sizeof head) && !memcmp(l + 3 * NHP, recp, sizeof recp) &&
+              !memcmp(l + 3 * NHP + 4, tape, sizeof tape) && !memcmp(l + 3 * NHP + 8, synp, sizeof synp));
+    check("power cycle: LENGTH reaches the tape", eng.len == eng.cap * (uint32_t)a.length / 100u);
+
+    detents(EN_PRESET, 1, 1);                           /* an empty scene */
+    check("PRESETS to an empty scene: said ..", ui.scene == 1 && str_eq(hint_text(), "SCENE 2 EMPTY: SOUND KEPT"));
+    frames(5);
+    scene_take(&now, ui.mute);
+    check(".. and the sound kept", !memcmp(&now, &a, sizeof a));
+    odd_values(2);
+    frames(1);
+    scene_take(&b, ui.mute);
+    press(B_SAVE);
+    scene_to(0);
+    scene_take(&now, ui.mute);
+    check("PRESETS back to 1: loaded", !memcmp(&now, &a, sizeof a) && !ui.unsaved);
+    scene_to(1);
+    scene_take(&now, ui.mute);
+    check("PRESETS to 2: loaded", !memcmp(&now, &b, sizeof b));
+    check("PRESETS: the scene's LENGTH reaches the tape", a.length != b.length &&
+                                                              eng.len == eng.cap * (uint32_t)b.length / 100u);
+    for (i = 0, ok = 1; i < NPRESET; i++) {
+        preset_t was = pre[i];
+        synth_apply(i);
+        ok &= !memcmp(&was, &pre[i], sizeof was);
+    }
+    check("a loaded scene's synth edits reach the sound", ok);
+
+    head[0][HP_LEVEL] = 33;                             /* SAVE held, PRESETS turned */
+    frames(1);
+    scene_take(&a, ui.mute);
+    host_press(B_SAVE, 1);
+    frames(1);
+    check("SAVE held: nothing written yet, lit, the hint asks where",
+          ui.saving && host_led[panel.btn[B_SAVE]] && str_eq(hint_text(), "SAVE TO 2 (USED)  PRESETS: PICK"));
+    detents(EN_PRESET, -1, 1);
+    frames(5);
+    scene_take(&now, ui.mute);
+    check("SAVE held, PRESETS turned over a used scene: not loaded", ui.save_to == 0 && !memcmp(&now, &a, sizeof a));
+    detents(EN_PRESET, -1, 2);
+    lint("SAVE held");
+    host_png("build/shots/save_held.png");
+    check("SAVE held: an empty scene says so", str_eq(hint_text(), "SAVE TO 7 (EMPTY)  PRESETS: PICK"));
+    host_press(B_SAVE, 0);
+    frames(1);
+    check("let go: saved there, and that scene is chosen", ui.scene == 6 && scene_used == 0x43u);
+    power_cycle();
+    scene_take(&now, ui.mute);
+    check("power cycle: the scene last saved", ui.scene == 6 && !memcmp(&now, &a, sizeof a));
+    er = host_erases;
+    host_press(B_SAVE, 1);
+    frames(1);
+    press(B_PLAY);
+    check("SAVE held, another button: called off, the button does nothing else", !ui.saving && !ui.play &&
+                                                                                    str_eq(hint_text(), "SAVE CANCELLED"));
+    host_press(B_SAVE, 0);
+    frames(1);
+    check(".. and nothing is written", host_erases == er);
+
+    glob[GP_VOLUME] = 41;                               /* the settings */
+    glob[GP_TAPE] = 2;
+    glob[GP_MIDICH] = 5;
+    ui.snap = SN_FREE;
+    ui.oct = -2;
+    press(B_SAVE);
+    power_cycle();
+    check("power cycle: VOLUME, TAPE, MIDI CH, SCL, the octave", glob[GP_VOLUME] == 41 && glob[GP_TAPE] == 2 &&
+              glob[GP_MIDICH] == 5 && ui.snap == SN_FREE && ui.oct == -2 && snd_oct == -2 && eng.div_sh == 2u);
+
+    scene_take(&a, ui.mute);                            /* the flash misbehaving */
+    flash_ok = 0;
+    head[0][HP_LEVEL] = 77;
+    frames(1);
+    press(B_SAVE);
+    check("no flash: SAVE FAILED, still unsaved", str_eq(hint_text(), "SAVE FAILED: NOT SAVED") && ui.unsaved);
+    power_cycle();
+    check("no flash: starts with the defaults", scene_used == 0 && head[0][HP_SPEED] == 100);
+    flash_ok = 1;
+    power_cycle();
+    scene_take(&now, ui.mute);
+    check(".. and the records are still there", !memcmp(&now, &a, sizeof a));
+
+    press(B_SAVE);                                      /* both copies good; the next save cut off at every point */
+    off = store_sector(SLOT_SCENE + 6u, 0);
+    for (i = 0; i < 2u; i++) {
+        store_head_t h[2];
+        st_read(store_sector(SLOT_SCENE + 6u, 0), &h[0], sizeof h[0]);
+        st_read(store_sector(SLOT_SCENE + 6u, 1), &h[1], sizeof h[1]);
+        off = store_sector(SLOT_SCENE + 6u, h[0].seq < h[1].seq ? 0 : 1);   /* (the one the next save goes over) */
+    }
+    memcpy(keep, nor + off, sizeof keep);
+    for (i = 0, ok = 1; i <= STORE_HEAD + sizeof a; i += 3u) {
+        memset(nor + off, 0xFF, 0x1000u);
+        memcpy(nor + off + STORE_HEAD, keep + STORE_HEAD, i < sizeof a ? i : sizeof a);
+        if (i > sizeof a)
+            memcpy(nor + off, keep, i - sizeof a < STORE_HEAD ? i - sizeof a : STORE_HEAD - 1u);
+        ok &= scene_read(6, &now) && !memcmp(&now, &a, sizeof a);
+    }
+    check("a save cut off anywhere: the scene before it", ok);
+
+    a = scene_def;                                      /* an older, shorter record: its values, defaults after */
+    a.head[0][HP_SPEED] = 400;
+    store_save(SLOT_SCENE + 2u, APP_ID, &a, 96u);
+    check("a shorter record: what it has, the rest defaults", scene_read(2, &now) && now.head[0][HP_SPEED] == 400 &&
+              !memcmp((uint8_t *)&now + 96, (uint8_t *)&scene_def + 96, sizeof now - 96u));
+    memset(&a, 0x7F, sizeof a);                         /* valid records full of nonsense */
+    store_save(SLOT_SCENE + 3u, APP_ID, &a, sizeof a);
+    memset(&b, 0x80, sizeof b);
+    store_save(SLOT_SCENE + 4u, APP_ID, &b, sizeof b);
+    memset(&g, 0xEE, sizeof g);
+    store_save(SLOT_SETTINGS, APP_ID, &g, sizeof g);
+    power_cycle();
+    check("nonsense settings: in range", ui.scene < NSCENE && ui.snap < NSNAP && ui.oct >= -2 && ui.oct <= 2 &&
+              glob[GP_TAPE] >= 0 && glob[GP_TAPE] <= 2 && glob[GP_VOLUME] >= 0 && glob[GP_VOLUME] <= 100);
+    ok = 1;
+    for (i = 3; i < 5u; i++) {
+        uint32_t h, k;
+        scene_to(i);
+        for (h = 0; h < 3u; h++)
+            for (k = 0; k < NHP; k++)
+                ok &= head[h][k] >= HEAD_DEF[k].lo && head[h][k] <= HEAD_DEF[k].hi;
+        for (h = 0; h < NPRESET; h++)
+            for (k = 0; k < NSP; k++)
+                ok &= synp[h][k] >= SYN_DEF[k].lo && synp[h][k] <= SYN_DEF[k].hi;
+        for (k = 0; k < 4u; k++)
+            ok &= tape[k] >= TAPE_DEF[k].lo && tape[k] <= TAPE_DEF[k].hi;
+        ok &= recp[RP_LENGTH] >= 10 && recp[RP_LENGTH] <= 100 && cur_preset < NPRESET && ui.mute < 8u;
+        ui.mute = 0;
+        snd_play = ui.play = snd_rec = 1;
+        frames(20);                                     /* (and the engine runs on it) */
+        snd_play = ui.play = snd_rec = 0;
+    }
+    check("nonsense scenes: every value in range, they play", ok);
+    store_save(SLOT_SCENE + 5u, 0x12345678u, &a, sizeof a);
+    check("another firmware's record: empty", !scene_read(5, &now));
+    scene_to(0);
+    nor[store_sector(SLOT_SCENE + 1u, 0) + 60u] ^= 1u;   /* scene 2 goes bad while running */
+    nor[store_sector(SLOT_SCENE + 1u, 1) + 60u] ^= 1u;
+    scene_take(&a, ui.mute);
+    scene_to(1);
+    scene_take(&now, ui.mute);
+    check("a damaged scene: said, the sound kept", str_eq(hint_text(), "SCENE 2 DAMAGED: NOT LOADED") &&
+                                                       !memcmp(&now, &a, sizeof a) && !(scene_used & 2u));
+    lint("the longest scene message");
+
+    host_nor_erase();                                   /* the change itself: the heads fade out, then the values */
+    power_cycle();
+    record_loop_a4(0);
+    head[0][HP_LEVEL] = 0;
+    head[1][HP_LEVEL] = head[2][HP_LEVEL] = 0;
+    head[2][HP_PAN] = 50;
+    cur_preset = 0;
+    frames(1);
+    press(B_SAVE);                                      /* scene 1: silent heads */
+    play_from(0);
+    tape_like = 0;
+    head[0][HP_DENS] = 0;
+    head[0][HP_PAN] = -50;
+    frames(3);
+    detents(EN_PRESET, -1, 1);                          /* 8: empty, then back to 1: loads */
+    ui.play = 1;
+    frames(5);
+    pk = side_peak(704, 0);
+    host_render(fbuf, 704);
+    for (i = 0, pk = 0; i < 704u; i++)
+        pk = abs(fbuf[2u * i]) > pk ? abs(fbuf[2u * i]) : pk;
+    check("(a head sounds before the change)", pk > 2000);
+    host_turn(EN_PRESET, 1);
+    host_frame();
+    check("PRESETS: the old values stay while the heads fade ..", ui.loading && head[0][HP_LEVEL] == 100 && snd_heads == 0u);
+    frames(2);
+    check(".. out, before the new ones come", ui.loading && eng.hl[0] == 0 && head[0][HP_LEVEL] == 100);
+    frames(2);
+    check(".. which then do, the heads heard again", !ui.loading && head[0][HP_LEVEL] == 0 && snd_heads == 7u);
+    snd_play = ui.play = 0;
+    host_nor_erase();
+    power_cycle();
+    reset_ui();
+}
+
+static void cc_tests(void)                              /* milestone 6: MIDI CC */
+{
+    uint32_t i, ok = 1;
+    int16_t prev;
+    reset_ui();
+    for (i = 0; i < NHP; i++)
+        ok &= cc_value(&HEAD_DEF[i], 0, SN_FREE) == HEAD_DEF[i].lo && cc_value(&HEAD_DEF[i], 127, SN_FREE) == HEAD_DEF[i].hi;
+    for (i = 0; i < NSP; i++)
+        ok &= cc_value(&SYN_DEF[i], 0, 0) == SYN_DEF[i].lo && cc_value(&SYN_DEF[i], 127, 0) == SYN_DEF[i].hi;
+    check("CC: 0 and 127 reach both ends of every value", ok);
+    for (i = 0, ok = 1, prev = 0; i < 128u; i++) {
+        int16_t v = cc_value(&HEAD_DEF[HP_SPEED], i, SN_FREE);
+        ok &= v >= prev;
+        prev = v;
+    }
+    check("CC: SPEED rises all the way", ok);
+    select_head(H_P1);
+    press(B_ENV);
+    press(B_EDIT);
+    host_midi(0xB0, 20, 127);
+    host_midi(0xB0, 21, 0);
+    host_midi(0xB0, 23, 127);
+    frames(2);
+    check("CC 20, 21, 23 on PLAYHEAD 1: SPEED 8x, SCAN 0, PAN right",
+          head[0][HP_SPEED] == 800 && head[0][HP_SCAN] == 0 && head[0][HP_PAN] == 50);
+    host_midi(0xB0, 20, 60);
+    frames(2);
+    check("CC SPEED snaps as SCL says (OCT)", head[0][HP_SPEED] == snap_speed(head[0][HP_SPEED], SN_OCT));
+    head[0][HP_SPEED] = 100;
+    frames(5);
+    check("CC: acts once, the knob is free after", head[0][HP_SPEED] == 100);
+    host_midi(0xB0, 24, 0);
+    host_midi(0xB0, 25, 64);
+    host_midi(0xB0, 26, 127);
+    press(B_GLO);
+    frames(1);
+    check("CC 24-26: the playheads' LEVEL on any page", head[0][HP_LEVEL] == 0 && head[1][HP_LEVEL] == 50 &&
+                                                            head[2][HP_LEVEL] == 100);
+    record_a4(1);
+    ui.tape_q = 1;
+    i = eng.peak[4];
+    host_midi(0xB0, 20, 127);
+    host_midi(0xB0, 23, 40);
+    frames(2);
+    check("CC on GLOBAL: TAPE and MIDI CH stay, the tape whole", glob[GP_TAPE] == 1 && glob[GP_MIDICH] == 0 && i > 0 &&
+                                                                      eng.peak[4] == i);
+    select_head(H_REC);
+    press(B_ENV);
+    press(B_EDIT);
+    host_midi(0xB0, 23, 127);
+    frames(2);
+    check("CC on RECORD: CLEAR does nothing", eng.peak[4] == i);
+    host_midi(0xB0, 22, 0);
+    frames(2);
+    check("CC on RECORD: LENGTH reaches the tape", recp[RP_LENGTH] == 10 && eng.len == eng.cap / 10u);
+    press(B_SEQ);
+    host_midi(0xB0, 20, 127);
+    frames(2);
+    check("CC on SYNTH 1: ATTACK reaches the sound", synp[cur_preset][SP_ATTACK] == 4000 && pre[cur_preset].att < 20000);
+
+    snd_reset(5);                                       /* CC 64, in one block with the notes around it */
+    ui.hold = 0;
+    host_midi(0x90, 60, 100);
+    render(CTL * 4u);
+    host_midi(0xB0, 64, 127);
+    host_midi(0x80, 60, 0);
+    render(CTL * 4u);
+    check("CC 64 down, then the note let go at once: held", snd_hold && eng.v[0].st != E_REL && eng.v[0].st != E_OFF);
+    frames(1);
+    check("CC 64: HOLD shown and lit", ui.hold && host_led[panel.btn[B_ARP]]);
+    host_midi(0xB0, 64, 0);
+    frames(1);
+    check("CC 64 up: let go", !ui.hold && !snd_hold && (eng.v[0].st == E_REL || eng.v[0].st == E_OFF));
+    host_midi(0x90, 64, 100);
+    render(CTL * 2u);
+    host_midi(0xB0, 123, 0);
+    render(CTL * 2u);
+    for (i = 0, ok = 1; i < NV; i++)
+        ok &= eng.v[i].st == E_REL || eng.v[i].st == E_OFF;
+    check("CC 123, ALL NOTES OFF: every MIDI note let go", ok);
+    glob[GP_MIDICH] = 5;
+    head[0][HP_LEVEL] = 70;
+    host_midi(0xB0, 24, 0);
+    frames(2);
+    check("MIDI CH 5: a CC on channel 1 ignored", head[0][HP_LEVEL] == 70);
+    host_midi(0xB4, 24, 0);
+    frames(2);
+    check("MIDI CH 5: one on channel 5 acts", head[0][HP_LEVEL] == 0);
+    reset_ui();
+}
+
 int main(void)
 {
     if (system("mkdir -p build/shots"))
@@ -1647,6 +1994,8 @@ int main(void)
     grain_screen();
     tape_colour();
     drift_tests();
+    scene_tests();
+    cc_tests();
     puts(failed ? "APP TEST FAILED" : "app test passed");
     return failed ? 1 : 0;
 }

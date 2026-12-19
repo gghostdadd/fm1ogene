@@ -17,7 +17,7 @@ The FM-1 has no audio input: the synth is the only source.
 | OCT− / OCT+ | the keys' octave (−2 .. +2); both held 5 s is the platform's recovery gesture |
 | SELECT | which head the pages edit: playhead 1, 2, 3 (red, yellow, blue) or the record head |
 | ALGORITHM | the synth's sound preset (8: PAD, GLASS, REED, BOW, AIR, BELL, DUST, SUB) |
-| PRESETS | scene 1–8: turning selects and loads a scene |
+| PRESETS | scene 1–8: turning selects and loads a scene (the heads fade out, change and come back in ~50 ms; the tape plays on). An empty scene keeps the sound as it is. Turned with SAVE held: where to save |
 | KNOB 1–4 | the four values of the page on screen |
 | EDIT | page PLAYHEAD 1: SPEED (the grains' pitch), SCAN (how fast the head travels), LEVEL, PAN; press again for PLAYHEAD 2: DIRECTION, REVERSE (the chance a grain plays backwards), JITTER (random pitch per grain), FINE (cents) |
 | ENV | page GRAINS: SIZE, SPRAY, SHAPE, DENSITY (OFF, 1–4; OFF, the default: the head plays plain tape, travelling at SPEED; 1–4 turns grains on) |
@@ -30,7 +30,7 @@ The FM-1 has no audio input: the synth is the only source.
 | PLAY | the playheads run / stop (stopped: silent, the tape is kept) |
 | ARP | HOLD: the held notes latch and keep sounding (a drone for the tape) until ARP again |
 | SEQ | the SYNTH pages for the current ALGORITHM preset: page 1 ATTACK, RELEASE, BRIGHT, COLOUR; press again for page 2 DECAY, SUSTAIN, NOISE, DETUNE |
-| SAVE | saves the current state into the selected scene |
+| SAVE | let go: saves the current state into the selected scene. Held, PRESETS picks another (the hint line says USED or EMPTY); any other button calls it off. The sound pauses ~50–100 ms while the flash is written |
 | MASTER pot | output level (sets VOLUME once moved) |
 
 **Button lights:** every button glows faintly all the time so its label can be read in the dark; the active ones are
@@ -51,8 +51,8 @@ titles, levels as ░ bars. Colour is used only for the heads: playhead 1 red, 2
 - **Tape strip (24–84):** the loop as a row of ░ bars (the recorded level along it), the record head as a cream
   line, each playhead as a coloured marker with a faint span showing its grain size; frozen tape is drawn dimmer.
 - **Page (86–222):** four boxed values in a 2 × 2 grid (label, value, a ░ bar), in the selected head's colour.
-- **Hint line (224–240):** what the controls do now, or a message (SAVED, SCENE 3, TAPE CLEARED).
-- **HOME:** the tape strip larger, and one line per head: speed, direction, level as a bar, MUTED / SOLO, TAPE
+- **Hint line (224–240):** what the controls do now, or a message (SCENE 3 SAVED, SCENE 3, TAPE CLEARED).
+- **HOME:** titled with the scene (SCENE 3, with a * once something differs from it as loaded or saved); the tape strip larger, and one line per head: speed, direction, level as a bar, MUTED / SOLO, TAPE
   (DENSITY OFF).
 - **Grains on the tape strip (PLAY on):** each head's SPRAY as a faint band of its colour around it; each grain
   sounding as a mark in its head's lane (heads 1, 2, 3 top to bottom), as long as the tape it plays and as bright as
@@ -113,15 +113,22 @@ No sequencer and no tempo in v1. HOLD (ARP) latches notes for a drone. Everythin
 
 ## What is stored
 
-- Settings (one record): the selected scene, snapping mode, GLOBAL page, octave.
-- 8 scenes (one record each): the synth preset and the SYNTH pages' edits, all three playheads (playhead, grain, drift values), the record head
-  and the TAPE page.
+In `firmware/app/scenes.c`; records are append-only and every loaded value is clamped to its range.
+
+- Settings (slot 0): the GLOBAL page, the selected scene, the snapping mode, the octave. Written with a scene's SAVE,
+  when they have changed.
+- 8 scenes (slots 1–8): the synth preset and the SYNTH pages' edits of all eight, all three playheads (playhead,
+  grain, drift values), which are muted, the record head (INPUT, LENGTH) and the TAPE page.
+- At power-on: the settings and the scene last saved. Nothing is saved by itself.
+- A damaged or empty scene is never loaded; a save cut off by a power loss leaves the one before it.
 - The tape audio is not stored.
 
 ## MIDI
 
-- In (USB and TRS): notes play the synth (channel from MIDI CH, or omni); CC 20–23 = KNOB 1–4 on the page shown;
-  CC 24–26 = playhead 1–3 LEVEL; CC 64 = HOLD.
+- In (USB and TRS), on the channel of MIDI CH, or omni: notes play the synth.
+- CC 20–23 = KNOB 1–4 on the page shown, over the value's whole range (SPEED snaps as SCL says). CLEAR, TAPE quality
+  and MIDI CH are left to the knobs: a fader would wipe the tape or lose the channel.
+- CC 24–26 = playhead 1–3 LEVEL, on any page. CC 64 = HOLD. CC 120 and 123 let every MIDI note go.
 - Out: none in v1.
 
 ## Open questions

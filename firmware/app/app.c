@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 M-Vave-OP1 contributors, GHOSTDAD */
 /* FM1ogene (docs/SPEC.md): a soft synth plays onto a loop of tape that three playheads read back in grains.
- * Milestone 1b: the screens and controls (ui.c, data.c); the synth, the tape and its heads (sound.c). The five hooks
- * of app.h. */
+ * The screens and controls (ui.c, data.c); the synth, the tape and its heads (sound.c); what the flash keeps
+ * (scenes.c). The five hooks of app.h. */
 #ifndef APP_NAME
 #define APP_NAME "FM1OGENE"
 #endif
@@ -14,6 +14,7 @@
 
 #include "data.c"
 #include "sound.c"
+#include "scenes.c"
 #include "ui.c"
 
 static void app_audio(int32_t *out, uint32_t n) { snd_audio(out, n); }
@@ -26,6 +27,7 @@ static void app_init(void)
     data_defaults();
     snd_init();
     ui_init();
+    ui_load();                               /* the settings and the scene last saved, over the defaults */
     grains_apply();
     app_redraw = 1;                          /* the first frame draws everything (nothing is drawn here) */
 }
