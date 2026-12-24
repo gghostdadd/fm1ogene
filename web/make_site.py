@@ -4,7 +4,7 @@
 # Copyright (C) 2026 M-Vave-OP1 contributors
 """Make the site (any static host, GitHub Pages, or a local server for testing):
 
-  index.html                  redirect to the installer
+  index.html                  the front page: the emulator, the installer, the source
   firmware/firmware-VER.fwsc  the package (+ LICENSE, LICENSING.md, LICENSES/: the package holds
                               JieLi SDK files under Apache-2.0, see LICENSING.md)
   firmware/FM-1_015.fwsc      M-VAVE's official V15 (Apache-2.0, vendor/m-vave/), for the installer's
@@ -13,6 +13,7 @@
   webapp/emu/                 the browser emulator (build/emu of web/emu/build.sh), when built
 
   web/make_site.py build/firmware.fwsc VERSION OUT_DIR [NAME]
+  web/make_site.py --emu-only OUT_DIR       the front page and the emulator, no firmware to install
 
 The package must be one made by tools/build.py (the platform's own loader, no vendor files). Its identity
 (FM-1_9xx) is read from the package; the device must report it after the install. Try it locally:
@@ -43,6 +44,31 @@ def product_of(raw):
 def app_name():
     m = re.search(r'^#define APP_NAME "([^"]*)"', (ROOT / "firmware/app/app.c").read_text(), re.M)
     return m.group(1) if m else "Firmware"
+
+
+SOURCE = "https://github.com/gghostdadd/fm1ogene"
+
+
+def front(out, name, version=None):
+    """the emulator (when built) and the front page; version: the firmware the installer offers, None: no installer"""
+    emu = ROOT / "build" / "emu"
+    links = []
+    if (emu / "emu.wasm").exists():
+        shutil.copytree(emu, out / "webapp" / "emu", dirs_exist_ok=True)
+        links.append('<a href="webapp/emu/">Try it in your browser</a>')
+    if version:
+        links.append(f'<a href="webapp/installer/">Install {version} on your FM-1</a>')
+    links.append(f'<a href="{SOURCE}">Source code (GPL-3.0)</a>')
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "index.html").write_text(
+        f'<!doctype html><html lang="en"><meta charset="utf-8">'
+        f'<meta name="viewport" content="width=device-width, initial-scale=1"><title>{name}</title>'
+        '<style>body{background:#0c0a02;color:#f4ead2;font:18px/1.6 -apple-system,"Helvetica Neue",Arial,sans-serif;'
+        'max-width:520px;margin:0 auto;padding:64px 16px}h1{letter-spacing:.2em;font-weight:500}a{color:inherit}'
+        'li{margin:12px 0}ul{padding-left:20px}</style>'
+        f'<h1>{name}</h1><p>A tape-loop soundscape instrument for the M-VAVE FM-1 pocket synthesizer.</p><ul>'
+        + "".join(f"<li>{a}</li>" for a in links)
+        + "</ul><p>Not affiliated with or endorsed by M-VAVE.</p></html>\n", encoding="utf-8")
 
 
 def main(pkg, version, out, name=None):
@@ -88,17 +114,16 @@ def main(pkg, version, out, name=None):
         encoding="utf-8")
     for doc in ("LICENSE", "LICENSING.md"):
         shutil.copy(ROOT / doc, fw / doc)
-    emu = ROOT / "build" / "emu"
-    if (emu / "emu.wasm").exists():
-        shutil.copytree(emu, out / "webapp" / "emu", dirs_exist_ok=True)
-    (out / "index.html").write_text(
-        f'<!doctype html><meta charset="utf-8"><title>{name}</title>'
-        '<meta http-equiv="refresh" content="0; url=webapp/installer/">'
-        f'<a href="webapp/installer/">{name} installer</a>\n', encoding="utf-8")
+    front(out, name, version)
     print(f"site: {out}: webapp/installer ({len(html)} B), firmware/{file} ({len(raw)} B, {product})")
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--emu-only":
+        if not (ROOT / "build" / "emu" / "emu.wasm").exists():
+            sys.exit("no build/emu: run web/emu/build.sh first")
+        front(Path(sys.argv[2]), app_name())
+        sys.exit(0)
     if len(sys.argv) not in (4, 5):
         sys.exit(__doc__)
     main(*sys.argv[1:])
