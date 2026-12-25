@@ -100,7 +100,7 @@ static void reset_ui(void)
 
 static void screens(void)
 {
-    static const char *const SHOT[NPG] = {"playhead", "grains", "drift", "playhead2", "tape", "global", "synth1",
+    static const char *const SHOT[NPG] = {"playhead", "grains", "drift", "playhead2", "tape", "reverb", "global", "synth1",
                                           "synth2"};
     uint32_t h, p, k;
     char t[96];
@@ -1636,6 +1636,7 @@ static void power_cycle(void)                           /* the RAM gone, the fla
     memset(head, 0x55, sizeof head);
     memset(synp, 0x55, sizeof synp);
     memset(tape, 0x55, sizeof tape);
+    memset(revp, 0x55, sizeof revp);
     memset(recp, 0x55, sizeof recp);
     memset(glob, 0x55, sizeof glob);
     scene_used = 0;
@@ -1655,6 +1656,8 @@ static void odd_values(uint32_t seed)                   /* every stored value so
     recp[RP_LENGTH] = ODD(REC_DEF[RP_LENGTH]);
     for (i = 0; i < 4u; i++)
         tape[i] = ODD(TAPE_DEF[i]);
+    for (i = 0; i < 4u; i++)
+        revp[i] = ODD(REV_DEF[i]);
     for (h = 0; h < NPRESET; h++)
         for (i = 0; i < NSP; i++)
             synp[h][i] = ODD(SYN_DEF[i]);
@@ -1674,7 +1677,7 @@ static void scene_tests(void)                           /* milestone 6: SAVE, PR
 {
     static scene_t a, b, now;
     static uint8_t keep[0x1000];
-    int16_t live[3 * NHP + 8 + NPRESET * NSP], *l = live;   /* the live values themselves, not through scene_take */
+    int16_t live[3 * NHP + 12 + NPRESET * NSP], *l = live;   /* the live values themselves, not through scene_take */
     settings_t g;
     uint32_t er, i, ok, off;
     int32_t pk;
@@ -1689,6 +1692,7 @@ static void scene_tests(void)                           /* milestone 6: SAVE, PR
     memcpy(l + 3 * NHP, recp, sizeof recp);
     memcpy(l + 3 * NHP + 4, tape, sizeof tape);
     memcpy(l + 3 * NHP + 8, synp, sizeof synp);
+    memcpy(l + 3 * NHP + 8 + NPRESET * NSP, revp, sizeof revp);
     press(B_HOME);
     ui.flash_until = fm1_ms;
     frames(1);
@@ -1705,9 +1709,10 @@ static void scene_tests(void)                           /* milestone 6: SAVE, PR
     scene_take(&now, ui.mute);
     check("power cycle: scene 1 back, every value", !memcmp(&now, &a, sizeof a) && ui.scene == 0 && !ui.unsaved &&
                                                         ui.preset == a.preset && snd_preset == a.preset);
-    check("power cycle: the live values: playheads, record head, TAPE, every synth edit",
+    check("power cycle: the live values: playheads, record head, TAPE, REVERB, synth edits",
           !memcmp(l, head, sizeof head) && !memcmp(l + 3 * NHP, recp, sizeof recp) &&
-              !memcmp(l + 3 * NHP + 4, tape, sizeof tape) && !memcmp(l + 3 * NHP + 8, synp, sizeof synp));
+              !memcmp(l + 3 * NHP + 4, tape, sizeof tape) && !memcmp(l + 3 * NHP + 8, synp, sizeof synp) &&
+              !memcmp(l + 3 * NHP + 8 + NPRESET * NSP, revp, sizeof revp));
     check("power cycle: LENGTH reaches the tape", eng.len == eng.cap * (uint32_t)a.length / 100u);
 
     detents(EN_PRESET, 1, 1);                           /* an empty scene */
@@ -1811,6 +1816,10 @@ static void scene_tests(void)                           /* milestone 6: SAVE, PR
     store_save(SLOT_SCENE + 2u, APP_ID, &a, 96u);
     check("a shorter record: what it has, the rest defaults", scene_read(2, &now) && now.head[0][HP_SPEED] == 400 &&
               !memcmp((uint8_t *)&now + 96, (uint8_t *)&scene_def + 96, sizeof now - 96u));
+    memset(&a.revp, 0x33, sizeof a.revp);
+    store_save(SLOT_SCENE + 2u, APP_ID, &a, 238u);      /* 0.1's record */
+    check("a scene of 0.1: its values, the reverb off (MIX 0)", scene_read(2, &now) && now.head[0][HP_SPEED] == 400 &&
+              now.revp[VP_MIX] == 0 && now.revp[VP_DECAY] == 60);
     memset(&a, 0x7F, sizeof a);                         /* valid records full of nonsense */
     store_save(SLOT_SCENE + 3u, APP_ID, &a, sizeof a);
     memset(&b, 0x80, sizeof b);
@@ -1831,7 +1840,7 @@ static void scene_tests(void)                           /* milestone 6: SAVE, PR
             for (k = 0; k < NSP; k++)
                 ok &= synp[h][k] >= SYN_DEF[k].lo && synp[h][k] <= SYN_DEF[k].hi;
         for (k = 0; k < 4u; k++)
-            ok &= tape[k] >= TAPE_DEF[k].lo && tape[k] <= TAPE_DEF[k].hi;
+            ok &= tape[k] >= TAPE_DEF[k].lo && tape[k] <= TAPE_DEF[k].hi && revp[k] >= 0 && revp[k] <= 100;
         ok &= recp[RP_LENGTH] >= 10 && recp[RP_LENGTH] <= 100 && cur_preset < NPRESET && ui.mute < 8u;
         ui.mute = 0;
         snd_play = ui.play = snd_rec = 1;
@@ -1977,6 +1986,283 @@ static void cc_tests(void)                              /* milestone 6: MIDI CC 
     reset_ui();
 }
 
+/* ---------------------------------------------------------------- reverb --- */
+static uint32_t rv_seed;
+static double rv_e[2];                                  /* rv_run: the energy a sample, per side */
+static int32_t rv_pk, rv_step;                          /* its peak and its largest jump between two samples */
+
+static void rv_run(uint32_t blocks, int32_t amp, double hz)   /* the reverb alone: noise, or a sine of hz, or nothing */
+{
+    static double ph;
+    static int32_t last;
+    int32_t b[2u * CTL];
+    uint32_t i, k;
+    rv_e[0] = rv_e[1] = 0;
+    rv_pk = rv_step = 0;
+    for (k = 0; k < blocks; k++) {
+        if (k % 22u == 0u)
+            rev_apply();
+        for (i = 0; i < CTL; i++) {
+            if (hz > 0.0)
+                b[2u * i] = b[2u * i + 1u] = (int32_t)(amp * sin(ph += 2.0 * 3.14159265358979 * hz / FS));
+            else {
+                rv_seed = rv_seed * 1664525u + 1013904223u;
+                b[2u * i] = amp ? (int32_t)(rv_seed >> 8) % (2 * amp + 1) - amp : 0;
+                rv_seed = rv_seed * 1664525u + 1013904223u;
+                b[2u * i + 1u] = amp ? (int32_t)(rv_seed >> 8) % (2 * amp + 1) - amp : 0;
+            }
+        }
+        if (rev.run || rev.wet_to)
+            rev_block(b);
+        for (i = 0; i < CTL; i++) {
+            rv_e[0] += (double)b[2u * i] * b[2u * i];
+            rv_e[1] += (double)b[2u * i + 1u] * b[2u * i + 1u];
+            rv_pk = abs(b[2u * i]) > rv_pk ? abs(b[2u * i]) : rv_pk;
+            rv_step = abs(b[2u * i] - last) > rv_step ? abs(b[2u * i] - last) : rv_step;
+            last = b[2u * i];
+        }
+    }
+    rv_e[0] /= blocks * CTL;
+    rv_e[1] /= blocks * CTL;
+}
+
+static double rv_db(void) { return 10.0 * log10(rv_e[0] + rv_e[1] + 1e-9); }
+
+static void rv_set(int32_t decay, int32_t tone_v, int32_t mix)   /* from an empty, stopped reverb */
+{
+    rev.run = 0;
+    rev.clean = 0;
+    revp[VP_DECAY] = (int16_t)decay;
+    revp[VP_TONE] = (int16_t)tone_v;
+    revp[VP_MIX] = (int16_t)mix;
+    rev_apply();
+}
+
+static void rev_tests(void)                             /* 0.2: the REVERB page, the plate */
+{
+    static const int16_t DEC[4] = {20, 50, 70, 90};
+    static int32_t dry[2u * CTL * 200u];
+    char b[16], t[96];
+    uint32_t i, k, ok, whole, same;
+    double e0, e1, x;
+    int32_t p;
+    reset_ui();
+    press(B_FX);
+    check("FX: page TAPE, the hint says how to reach REVERB", ui.page == PG_TAPE && str_eq(hint_text(), "TAPE   FX: REVERB"));
+    press(B_FX);
+    check("FX again: page REVERB (DECAY TONE MIX, KNOB 4 free), FX lit", ui.page == PG_REV && host_led[panel.btn[B_FX]] &&
+              pdef(0, ui.page, 0) == &REV_DEF[VP_DECAY] && pdef(0, ui.page, 2) == &REV_DEF[VP_MIX] &&
+              !pdef(0, ui.page, 3) && !pval(0, ui.page, 3));
+    check("REVERB starts off: MIX 0", revp[VP_MIX] == 0);
+    detents(EN_K1, -1, 3);
+    detents(EN_K2, 1, 3);
+    detents(EN_K3, 1, 3);
+    detents(EN_K4, 1, 3);
+    check("its knobs turn; KNOB 4 does nothing, says nothing", revp[VP_DECAY] == 57 && revp[VP_TONE] == 53 &&
+              revp[VP_MIX] == 3 && revp[VP_SPARE] == 70 && !flash_on());
+    host_midi(0xB0, 20, 127);
+    host_midi(0xB0, 22, 127);
+    host_midi(0xB0, 23, 127);
+    frames(2);
+    check("CC 20, 22 on REVERB: DECAY FREEZE, MIX 100", revp[VP_DECAY] == 100 && revp[VP_MIX] == 100);
+    check("frozen: the hint says so", str_eq(hint_text(), "FROZEN: NEW SOUND STAYS DRY"));
+    host_png("build/shots/reverb_freeze.png");
+    lint("REVERB frozen");
+    press(B_FX);
+    check("FX a third time: TAPE", ui.page == PG_TAPE);
+    press(B_GLO);
+    press(B_FX);
+    check("FX from another page: TAPE first", ui.page == PG_TAPE);
+    for (i = 0, ok = whole = 1, k = 0; i <= 100u; i++) {
+        uint32_t c;
+        fmt_value(b, &REV_DEF[VP_DECAY], (int32_t)i);
+        for (c = 0; c < str_len(b); c++)
+            whole &= glyph_at(&AF_L, (uint8_t)b[c]) >= 0;
+        if (i < 100u) {
+            ok &= rev_ms((int32_t)i) > k;
+            k = rev_ms((int32_t)i);
+        } else
+            ok &= str_eq(b, "FREEZE");
+    }
+    check("DECAY: 0.4 s, always rising, ~30 s at 99, then FREEZE", ok && rev_ms(0) == 400u && k > 29000u && k < 31000u);
+    check("every DECAY has all its letters in the large face", whole);
+    for (i = 0, ok = 1; i < 700000u; i += 997u)
+        ok &= fabs(exp2_neg(i) / 1073741824.0 - pow(2.0, -(double)i / 65536.0)) < 5e-6;
+    check("exp2_neg: within 5 millionths", ok);
+
+    snd_reset(0);                                       /* off: nothing runs, nothing changes */
+    host_midi(0x90, 60, 100);
+    rev.run = 0;
+    rev.wet = 0;
+    render(SEC);
+    check("MIX 0: the reverb never starts", !rev.run && rev.clean && peak(buf, SEC) > 1000);
+
+    for (i = 0; i < 4u; i++) {                          /* the time to -60 dB, TONE open */
+        double want = rev_ms(DEC[i]) / 1000.0;
+        rv_set(DEC[i], 100, 100);
+        rv_run(2000, 4000, 311.0);                      /* (a low note: TONE leaves it alone) */
+        rv_run(140, 0, 0);
+        rv_run(140, 0, 0);
+        e0 = rv_db();
+        k = (uint32_t)(want * 0.4 * FS / CTL);
+        rv_run(k - 140u, 0, 0);
+        rv_run(140, 0, 0);
+        e1 = rv_db();
+        x = 60.0 * k / (FS / (double)CTL) / (e0 - e1);
+        snprintf(t, sizeof t, "DECAY %d: asked %.1f s, falls as %.1f s", DEC[i], want, x);
+        check(t, x > want * 0.85 && x < want * 1.15);
+    }
+    rv_set(60, 50, 100);
+    rv_run(4000, 8000, 0);
+    x = 10.0 * log10(rv_e[0] / rv_e[1]);
+    snprintf(t, sizeof t, "left and right as loud (%.1f dB apart)", x);
+    check(t, fabs(x) < 1.0);
+    rv_run(400, 0, 0);
+    rv_run(400, 0, 0);
+    e0 = rv_db();                                       /* (the tail: the first echoes come before TONE) */
+    rv_set(60, 0, 100);
+    rv_run(4000, 8000, 0);
+    rv_run(400, 0, 0);
+    rv_run(400, 0, 0);
+    snprintf(t, sizeof t, "TONE 0 is darker than 50 (its tail %.1f dB down)", e0 - rv_db());
+    check(t, e0 - rv_db() > 4.0);
+
+    rv_set(60, 50, 100);                           /* MIX 100: no dry sound; the first echo after the lines */
+    rv_run(200, 0, 0);
+    rv_run(11, 8000, 0);
+    check("MIX 100: only the reverb (silent for its first 8 ms)", rv_pk < 4);
+    rv_run(300, 8000, 0);
+    check(".. which then sounds", rv_pk > 500);
+
+    for (i = 0; i < 2u * CTL * 200u; i++)               /* MIX 50: the dry sound exactly as it was, plus the reverb */
+        dry[i] = (int32_t)(20000.0 * sin(i / 2 * 0.05));
+    rv_set(60, 50, 50);
+    for (k = 0, same = 1; k < 11u; k++) {
+        int32_t o[2u * CTL];
+        memcpy(o, dry + 2u * CTL * k, sizeof o);
+        rev_block(o);
+        for (i = 0; i < 2u * CTL; i++)
+            same &= abs(o[i] - dry[2u * CTL * k + i]) < 4;
+    }
+    check("MIX 50: the dry sound untouched", same);
+
+    rv_set(80, 60, 50);                             /* FREEZE */
+    rv_run(3000, 8000, 0);
+    revp[VP_DECAY] = 100;
+    rv_run(2000, 0, 0);
+    rv_run(1378, 0, 0);
+    e0 = rv_db();
+    rv_run(1378u * 58u, 0, 0);
+    rv_run(1378, 0, 0);
+    e1 = rv_db();
+    snprintf(t, sizeof t, "FREEZE: a minute later %.2f dB from where it was", e1 - e0);
+    check(t, e0 > 40.0 && fabs(e1 - e0) < 0.15);
+    rv_set(80, 60, 100);                                /* a quiet one: the rounding's hiss adds up slowly */
+    rv_run(1000, 1000, 0);
+    revp[VP_DECAY] = 100;
+    rv_run(2000, 0, 0);
+    rv_run(1378, 0, 0);
+    x = rv_db();
+    rv_run(1378u * 58u, 0, 0);
+    rv_run(1378, 0, 0);
+    snprintf(t, sizeof t, "FREEZE, a quiet tail: a minute later %.2f dB from where it was", rv_db() - x);
+    check(t, x > 30.0 && fabs(rv_db() - x) < 0.3);
+    rv_set(80, 60, 50);
+    rv_run(3000, 8000, 0);
+    revp[VP_DECAY] = 100;
+    rv_run(3378, 0, 0);
+    rv_run(1378, 0, 0);
+    e1 = rv_db();
+    revp[VP_MIX] = 0;                                   /* hidden, then brought back */
+    rv_run(300, 0, 0);
+    check("FREEZE, MIX 0: silent but kept ..", rv_pk > 0 && rev.run);
+    rv_run(300, 8000, 0);
+    revp[VP_MIX] = 50;
+    rv_run(1378, 0, 0);
+    rv_run(1378, 0, 0);
+    snprintf(t, sizeof t, ".. and back with MIX, nothing new in it (%.2f dB)", rv_db() - e1);
+    check(t, fabs(rv_db() - e1) < 1.0);
+
+    rv_set(99, 100, 100);                          /* everything at its worst, far past full scale */
+    rv_run(100, 100000, 0);                             /* (the dry sound gone) */
+    rv_run(1378u * 40u, 100000, 0);
+    p = rv_pk;
+    revp[VP_DECAY] = 0;
+    rv_run(1378u * 3u, 0, 0);
+    rv_run(100, 0, 0);
+    snprintf(t, sizeof t, "overloaded 40 s: bounded (%d), then dies away (%d)", p, rv_pk);
+    check(t, p > 1000 && p <= 65536 && rv_pk < 4);
+
+    rv_set(90, 50, 100);                            /* no hiss left by the rounding */
+    rv_run(2000, 8000, 0);
+    rv_run(1378u * 60u, 0, 0);
+    rv_run(1378, 0, 0);
+    snprintf(t, sizeof t, "DECAY 90 (20 s), a minute on: silence (%d)", rv_pk);
+    check(t, rv_pk == 0);
+
+    rv_set(95, 50, 50);                             /* off and on again: no old tail */
+    rv_run(2000, 8000, 0);
+    revp[VP_MIX] = 0;
+    rv_run(100, 0, 0);
+    check("MIX back to 0: it stops", !rev.run && rev.dry == 32768);
+    revp[VP_MIX] = 100;
+    rv_run(1000, 0, 0);
+    check(".. and on again it starts empty", rv_pk == 0 && rev.run);
+    rv_run(500, 8000, 0);
+    revp[VP_MIX] = 0;                                   /* off and on within a frame, before the main loop emptied it */
+    rev_apply();
+    for (i = 0; i < 40u; i++) {
+        int32_t o[2u * CTL] = {0};
+        rev_block(o);
+    }
+    revp[VP_MIX] = 100;
+    rev.wet_to = 16384;
+    {
+        int32_t o[2u * CTL] = {0};
+        rev_block(o);
+        check("on before it is emptied: it waits", !rev.run && !rev.clean);
+    }
+    rv_run(1000, 0, 0);
+    check(".. and then starts empty too", rv_pk == 0 && rev.run);
+
+    rv_set(60, 50, 50);                            /* no clicks: a sine through every change */
+    rv_run(1500, 6000, 220.0);
+    rv_run(1500, 6000, 220.0);
+    ok = 1;
+    for (i = 0; i < 6u; i++) {
+        static const int16_t TO[6][4] = {{70, 0, 50, 50}, {70, 99, 50, 50}, {70, 100, 50, 50}, {70, 40, 100, 50},
+                                         {70, 40, 100, 0}, {70, 70, 50, 100}};
+        memcpy(revp, TO[i], sizeof revp);
+        rv_run(1200, 6000, 220.0);
+        if (rv_step > rv_pk * 0.0313 * 1.25 + 60) {     /* (a sine's steepest step: 2 pi 220 / FS of its peak) */
+            printf("  (change %u: a jump of %d, peak %d)\n", i, rv_step, rv_pk);
+            ok = 0;
+        }
+    }
+    check("DECAY, FREEZE, TONE, MIX changed under a note: no click", ok);
+
+    snd_reset(0);                                       /* through the whole instrument */
+    revp[VP_MIX] = 50;
+    revp[VP_DECAY] = 80;
+    host_midi(0x90, 60, 100);
+    render(2u * SEC);
+    host_midi(0x80, 60, 0);
+    render(4u * SEC);
+    check("the synth's reverb rings on after the note", peak(buf + 2u * 3u * SEC, SEC) > 100 && !voices_on());
+    app_audio_stop();
+    render(SEC);
+    check("app_audio_stop: the tail gone at once", peak(buf + 2u * CTL, SEC - CTL) == 0);
+    record_a4(1);                                       /* the playheads too */
+    revp[VP_MIX] = 100;
+    play_from(0);
+    render(2u * SEC);
+    check("the playheads run through it", peak(buf + 2u * SEC, SEC) > 200);
+    snd_play = 0;
+    tape_like = 0;
+    snd_reset(0);
+    reset_ui();
+}
+
 int main(void)
 {
     if (system("mkdir -p build/shots"))
@@ -1997,6 +2283,7 @@ int main(void)
     drift_tests();
     scene_tests();
     cc_tests();
+    rev_tests();
     puts(failed ? "APP TEST FAILED" : "app test passed");
     return failed ? 1 : 0;
 }

@@ -13,8 +13,10 @@ typedef struct {
     int16_t tape[4];
     int16_t synp[8][8];          /* every preset as edited */
     uint8_t preset, mute;        /* ALGORITHM; the playheads muted (bit h) */
+    /* 238 bytes: 0.1 */
+    int16_t revp[4];             /* the reverb, VP_ order (0.2); the first is spare */
 } scene_t;
-_Static_assert(sizeof(scene_t) == 238u && NHP == 16 && NSP == 8 && NPRESET == 8u, "the stored scene: no padding");
+_Static_assert(sizeof(scene_t) == 246u && NHP == 16 && NSP == 8 && NPRESET == 8u, "the stored scene: no padding");
 
 typedef struct {
     int16_t glob[4];
@@ -38,6 +40,7 @@ static void scene_take(scene_t *s, uint32_t mute)          /* the instrument as 
     memcpy(s->synp, synp, sizeof s->synp);
     s->preset = cur_preset;
     s->mute = (uint8_t)mute;
+    memcpy(s->revp, revp, sizeof s->revp);
 }
 
 static int16_t in_range(const pdef_t *d, int32_t v) { return clamp16(v, d->lo, d->hi); }
@@ -50,8 +53,10 @@ static void scene_clean(scene_t *s)                        /* every value into i
             s->head[h][i] = in_range(&HEAD_DEF[i], s->head[h][i]);
     s->input = in_range(&REC_DEF[RP_INPUT], s->input);
     s->length = in_range(&REC_DEF[RP_LENGTH], s->length);
-    for (i = 0; i < 4u; i++)
+    for (i = 0; i < 4u; i++) {
         s->tape[i] = in_range(&TAPE_DEF[i], s->tape[i]);
+        s->revp[i] = in_range(&REV_DEF[i], s->revp[i]);
+    }
     for (h = 0; h < NPRESET; h++)
         for (i = 0; i < NSP; i++)
             s->synp[h][i] = in_range(&SYN_DEF[i], s->synp[h][i]);
@@ -65,6 +70,7 @@ static void scene_put(const scene_t *s)                    /* a clean scene into
     recp[RP_INPUT] = s->input;
     recp[RP_LENGTH] = s->length;
     memcpy(tape, s->tape, sizeof tape);
+    memcpy(revp, s->revp, sizeof revp);
     memcpy(synp, s->synp, sizeof synp);
     cur_preset = s->preset;
     synth_apply_all();

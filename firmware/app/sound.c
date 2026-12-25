@@ -10,7 +10,7 @@
  *  - the playheads (3): each travels along the tape at SCAN in its DIRECTION and plays grains from where it is: up
  *    to 4 overlapping slices (SIZE, DENSITY) read at SPEED (the pitch; FINE, JITTER), each under a window (SHAPE),
  *    from around the head (SPRAY), some backwards (REVERSE); at its LEVEL and PAN. PLAY stops them.
- *  - out: synth x DRY + the playheads, x VOLUME, through a soft knee (three loud heads bend, not crack).
+ *  - out: synth x DRY + the playheads, the reverb (reverb.c), x VOLUME, through a soft knee (three loud heads bend, not crack).
  * The main loop writes the snd_* fields and the parameters (data.c, aligned int16: no torn reads) and calls
  * tape_clear / tape_mode / tape_length (never the ISR). Fixed point: Q15 samples, phases in 2^32, no divides in the
  * sample loops. */
@@ -250,6 +250,7 @@ static void grains_apply(void)   /* main loop, every frame: the GRAINS / PLAYHEA
         eng.dspan[h] = (int32_t)(eng.len / 2u * (uint32_t)head[h][HP_DEPTH] / 100u);
     }
     tape_apply();
+    rev_apply();
 }
 
 static void tape_clear(void)     /* erase the tape (CLEAR, a new quality) */
@@ -594,6 +595,7 @@ static void snd_audio(int32_t *out, uint32_t n)
             eng.v[i].st = E_OFF;
             eng.v[i].a = 0;
         }
+        rev.run = 0;                                 /* (and the reverb's tail) */
         while (midi_in_take(&pkt, 0))
             ;
     }
@@ -809,6 +811,9 @@ static void snd_audio(int32_t *out, uint32_t n)
         } else
             eng.tlp[0] = eng.tlp[1] = 0;
     }
+
+    if (rev.run || rev.wet_to)                       /* (n is CTL, as platform calls it) */
+        rev_block(out);
 
     for (j = 0; j < 2u * n; j++) {                  /* VOLUME, then a soft knee into Q15 */
         int32_t s = out[j], a;

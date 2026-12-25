@@ -5,8 +5,9 @@
  * of them. The main loop writes them; sound.c reads them (aligned int16: no torn reads). */
 
 enum { H_P1, H_P2, H_P3, H_REC, NHEAD };                      /* SELECT: the three playheads, then the record head */
-enum { PG_HEAD, PG_GRAIN, PG_DRIFT, PG_HEAD2, PG_TAPE, PG_GLOBAL, PG_SYN1, PG_SYN2, NPG }; /* EDIT ENV LFO EDIT FX GLO SEQ SEQ */
-enum { F_NUM, F_PCT, F_SPEED, F_PAN, F_OPT, F_MS, F_SIGNED, F_CH, F_ACT, F_TIME, F_SCAN, F_HZ };
+enum { PG_HEAD, PG_GRAIN, PG_DRIFT, PG_HEAD2, PG_TAPE, PG_REV, PG_GLOBAL, PG_SYN1, PG_SYN2,
+       NPG };                                                  /* EDIT ENV LFO EDIT FX FX GLO SEQ SEQ */
+enum { F_NUM, F_PCT, F_SPEED, F_PAN, F_OPT, F_MS, F_SIGNED, F_CH, F_ACT, F_TIME, F_SCAN, F_HZ, F_RT };
 enum { DT_SPEED, DT_POS, DT_LEVEL, DT_PAN };                    /* DRIFT's TARGET */
 enum { SP_ATTACK, SP_RELEASE, SP_BRIGHT, SP_COLOUR, SP_DECAY, SP_SUSTAIN, SP_NOISE, SP_DETUNE, NSP }; /* SYNTH 1, 2 */
 enum { SN_OCT, SN_FIFTH, SN_FREE, NSNAP };                     /* SCL: how SPEED snaps */
@@ -15,6 +16,7 @@ enum { HP_SPEED, HP_SCAN, HP_LEVEL, HP_PAN, HP_SIZE, HP_SPRAY, HP_SHAPE, HP_DENS
                                  /* a playhead's 16 values: page p (PG_HEAD .. PG_HEAD2), knob k = 4p + k */
 enum { RP_INPUT, RP_FEEDBACK, RP_LENGTH, RP_CLEAR };            /* the record head's page (FEEDBACK is TAPE's) */
 enum { TP_FEEDBACK, TP_SATURATE, TP_WOW, TP_TONE };
+enum { VP_SPARE, VP_DECAY, VP_TONE, VP_MIX };                   /* the reverb as stored; the page: from VP_DECAY */
 enum { GP_TAPE, GP_VOLUME, GP_DRY, GP_MIDICH };
 #define NSCENE 8u
 #define NPRESET 8u
@@ -34,7 +36,8 @@ static const char *const TARGET_OPT[] = {"SPEED", "POS", "LEVEL", "PAN"};
 static const char *const TAPEQ_OPT[] = {"HI", "MID", "LO"};
 static const char *const SNAP_NAME[NSNAP] = {"OCT", "5TH", "FREE"};
 static const char *const PRESET_NAME[NPRESET] = {"PAD", "GLASS", "REED", "BOW", "AIR", "BELL", "DUST", "SUB"};
-static const char *const PAGE_NAME[NPG] = {"PLAYHEAD", "GRAINS", "DRIFT", "PLAYHEAD", "TAPE", "GLOBAL", "SYNTH", "SYNTH"};
+static const char *const PAGE_NAME[NPG] = {"PLAYHEAD", "GRAINS", "DRIFT", "PLAYHEAD", "TAPE", "REVERB", "GLOBAL",
+                                          "SYNTH", "SYNTH"};
 static const char *const HEAD_NAME[NHEAD] = {"1", "2", "3", "REC"};
 
 /* the synth's pages (SEQ): the current ALGORITHM preset's sound. COLOUR is the FM modulator's ratio to the note */
@@ -86,6 +89,10 @@ static const pdef_t TAPE_DEF[4] = {
     {"FEEDBACK", 0, 100, 70, 1, F_PCT, 0},    {"SATURATE", 0, 100, 0, 1, F_PCT, 0},
     {"WOW", 0, 100, 0, 1, F_PCT, 0},          {"TONE", -50, 50, 0, 1, F_SIGNED, 0},
 };
+static const pdef_t REV_DEF[4] = {      /* (DECAY 100: FREEZE; the first is stored, not used or shown) */
+    {"-", 0, 100, 70, 1, F_NUM, 0},           {"DECAY", 0, 100, 60, 1, F_RT, 0},
+    {"TONE", 0, 100, 50, 1, F_NUM, 0},        {"MIX", 0, 100, 0, 1, F_PCT, 0},
+};
 static const pdef_t GLOB_DEF[4] = {
     {"TAPE", 0, 2, 1, 1, F_OPT, TAPEQ_OPT},   {"VOLUME", 0, 100, 80, 1, F_PCT, 0},
     {"DRY", 0, 100, 30, 1, F_PCT, 0},         {"MIDI CH", 0, 16, 0, 1, F_CH, 0},
@@ -97,6 +104,7 @@ static const int16_t DIR_START[3] = {0, 1, 2};    /* FWD, REV, PING */
 static int16_t head[3][NHP];     /* the playheads */
 static int16_t recp[4];          /* the record head: INPUT, (FEEDBACK: tape[0]), LENGTH, CLEAR */
 static int16_t tape[4];
+static int16_t revp[4];
 static int16_t glob[4];
 
 /* speed snapping (hundredths): the steps of each SCL mode; FREE moves by 1 */
@@ -181,6 +189,7 @@ static void data_defaults(void)
     for (i = 0; i < 4u; i++) {
         recp[i] = REC_DEF[i].def;
         tape[i] = TAPE_DEF[i].def;
+        revp[i] = REV_DEF[i].def;
         glob[i] = GLOB_DEF[i].def;
     }
 }
@@ -206,6 +215,8 @@ static const pdef_t *pdef(uint32_t h, uint32_t pg, uint32_t k)
         return &SYN_DEF[(pg - PG_SYN1) * 4u + k];
     if (pg == PG_TAPE)
         return &TAPE_DEF[k];
+    if (pg == PG_REV)
+        return k < 3u ? &REV_DEF[VP_DECAY + k] : 0;
     if (pg == PG_GLOBAL)
         return &GLOB_DEF[k];
     if (h == H_REC)
@@ -219,6 +230,8 @@ static int16_t *pval(uint32_t h, uint32_t pg, uint32_t k)
         return &synp[cur_preset][(pg - PG_SYN1) * 4u + k];
     if (pg == PG_TAPE)
         return &tape[k];
+    if (pg == PG_REV)
+        return k < 3u ? &revp[VP_DECAY + k] : 0;
     if (pg == PG_GLOBAL)
         return &glob[k];
     if (h == H_REC)

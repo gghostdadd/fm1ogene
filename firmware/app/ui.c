@@ -187,6 +187,13 @@ static void fmt_value(char *b, const pdef_t *d, int32_t v)
     case F_ACT:
         str_cpy(b, "TURN", 16);
         break;
+    case F_RT:                                   /* DECAY: its time; 100 FREEZE */
+        if (v >= 100) {
+            str_cpy(b, "FREEZE", 16);
+            break;
+        }
+        v = (int32_t)rev_ms(v);
+        /* fall through */
     case F_TIME:                                 /* 850MS, 1.5S */
         if (v < 1000)
             num(b, v), cat(b, "MS", 16);
@@ -457,6 +464,9 @@ static const char *hint_text(void)
         cat(b, "%", sizeof b);
         return b;
     }
+    if (ui.page == PG_TAPE || ui.page == PG_REV)
+        return ui.page == PG_TAPE ? "TAPE   FX: REVERB" : revp[VP_DECAY] >= 100 ? "FROZEN: NEW SOUND STAYS DRY" :
+                                                                                  "REVERB   FX: TAPE";
     if (ui.sel == H_REC && (ui.page == PG_GRAIN || ui.page == PG_DRIFT || ui.page == PG_HEAD2))
         return "PLAYHEADS ONLY: SELECT 1-3";
     if (ui.sel != H_REC && (ui.page == PG_HEAD || ui.page == PG_HEAD2))
@@ -667,7 +677,7 @@ static void btn_down(uint32_t b)
         break;
     case B_ENV: go_page(PG_GRAIN); break;
     case B_LFO: go_page(PG_DRIFT); break;
-    case B_FX: go_page(PG_TAPE); break;
+    case B_FX: go_page(ui.view == V_PAGE && ui.page == PG_TAPE ? PG_REV : PG_TAPE); break;   /* TAPE, REVERB, TAPE .. */
     case B_GLO: go_page(PG_GLOBAL); break;
     case B_HOME: ui.home_used = 0; break;        /* (it changes the view when let go: held, it mutes) */
     case B_SCL:
@@ -773,6 +783,8 @@ static void knob_turn(uint32_t k, int32_t s)
     int16_t *v = pval(ui.sel, ui.page, k);
     if (ui.view == V_HOME)
         return;
+    if (ui.page == PG_REV && !d)                 /* (three knobs) */
+        return;
     if (!d || !v) {
         flash("PLAYHEADS ONLY: SELECT 1-3");
         return;
@@ -869,7 +881,7 @@ static void master_pot(void)                     /* the MASTER pot sets VOLUME o
 
 static void leds(void)
 {
-    static const uint8_t PAGE_BTN[NPG] = {B_EDIT, B_ENV, B_LFO, B_EDIT, B_FX, B_GLO, B_SEQ, B_SEQ};
+    static const uint8_t PAGE_BTN[NPG] = {B_EDIT, B_ENV, B_LFO, B_EDIT, B_FX, B_FX, B_GLO, B_SEQ, B_SEQ};
     uint32_t b, i;
     for (b = 0; b < NB; b++) {
         int on = 0;

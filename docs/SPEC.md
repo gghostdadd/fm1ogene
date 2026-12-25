@@ -22,7 +22,7 @@ The FM-1 has no audio input: the synth is the only source.
 | EDIT | page PLAYHEAD 1: SPEED (the grains' pitch), SCAN (how fast the head travels), LEVEL, PAN; press again for PLAYHEAD 2: DIRECTION, REVERSE (the chance a grain plays backwards), JITTER (random pitch per grain), FINE (cents) |
 | ENV | page GRAINS: SIZE, SPRAY, SHAPE, DENSITY (OFF, 1–4; OFF, the default: the head plays plain tape, travelling at SPEED; 1–4 turns grains on) |
 | LFO | page DRIFT: RATE, DEPTH, TARGET, WANDER (of the selected playhead) |
-| FX | page TAPE: FEEDBACK, SATURATE, WOW, TONE (shared) |
+| FX | page TAPE: FEEDBACK, SATURATE, WOW, TONE (shared); press again for page REVERB: DECAY (up to FREEZE), TONE, MIX (KNOB 4 free) |
 | SCL | speed snapping, cycles OCTAVES → FIFTHS → FREE (shown in the header) |
 | GLO | page GLOBAL: TAPE (quality), VOLUME, DRY, MIDI CH |
 | HOME | tapped: the overview, the tape strip and all heads. Held: the first three white keys (F3 G3 A3) mute / unmute playheads 1–3 (lit while HOME is held for the heads heard), and two taps within 350 ms solo that head (again: solo off); keys pressed with HOME play no note until let go. Mutes glide over ~25 ms and a muted head keeps travelling |
@@ -104,6 +104,14 @@ The platform's start-up and recovery screens stay as they are.
     up to ±5 % at 100.
   - TONE −50..+50: a tilt at ~800 Hz on the playheads' sum (not the dry synth). Dark takes away highs, bright takes
     away lows, all of them at ±50; never louder.
+- **Reverb (FX again), off by default (MIX 0), after the playheads and the dry synth, before VOLUME** (`reverb.c`).
+  One reverb, Dattorro's plate, at half the sample rate (nothing above ~10 kHz in the tail) in 33 KB of 16-bit
+  memory (6 KB of it in the pool, the rest in RAM).
+  - DECAY 0–99: 0.4–30 s to −60 dB (shown in seconds; TONE makes the highs shorter). 100 is FREEZE: the tail stays and
+    new sound is only heard dry; TONE waits until it is let go.
+  - TONE 0–100: the damping in the tail, 700 Hz–9.8 kHz.
+  - MIX 0–50 % brings the reverb in under the untouched dry sound; 50–100 % then takes the dry sound away. At 0 the
+    reverb stops and costs nothing (a frozen one is kept, silent).
 - **Output:** the playheads' sum, panned, plus the synth itself at DRY; VOLUME and the MASTER pot; a soft knee from
   −6 dB bends three loud heads into full scale instead of clipping.
 
@@ -118,7 +126,8 @@ In `firmware/app/scenes.c`; records are append-only and every loaded value is cl
 - Settings (slot 0): the GLOBAL page, the selected scene, the snapping mode, the octave. Written with a scene's SAVE,
   when they have changed.
 - 8 scenes (slots 1–8): the synth preset and the SYNTH pages' edits of all eight, all three playheads (playhead,
-  grain, drift values), which are muted, the record head (INPUT, LENGTH) and the TAPE page.
+  grain, drift values), which are muted, the record head (INPUT, LENGTH), the TAPE page and the
+  REVERB page (a scene of 0.1 loads with the reverb off). The reverb's tail plays on through a scene change.
 - At power-on: the settings and the scene last saved. Nothing is saved by itself.
 - A damaged or empty scene is never loaded; a save cut off by a power loss leaves the one before it.
 - The tape audio is not stored.
@@ -156,3 +165,4 @@ Each milestone is installed and checked on the real FM-1 before the next starts.
    whole tape.
 5. **Drift:** the LFOs.
 6. **Scenes and MIDI:** saving, PRESETS, CCs, HOLD over MIDI; the HOME screen finished.
+7. **0.2, the reverb:** the plate and the REVERB page; the CPU measured on the unit.

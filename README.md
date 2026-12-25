@@ -34,7 +34,7 @@ Version 0.1 ([release](https://github.com/gghostdadd/fm1ogene/releases/tag/v0.1)
 | EDIT | Playhead: speed, scan, level, pan; again for direction, reverse, jitter, fine |
 | ENV | Grains: size, spray, shape, density |
 | LFO | Drift: rate, depth, target, wander |
-| FX | Tape: feedback, saturate, wow, tone |
+| FX | Tape: feedback, saturate, wow, tone; again for reverb: decay (up to freeze), tone, mix |
 | SEQ | Synth: attack, release, brightness, colour; again for decay, sustain, noise, detune |
 | GLO | Global: tape quality, volume, dry level, MIDI channel |
 | HOME | Overview; held with F3, G3 or A3: mute a playhead |

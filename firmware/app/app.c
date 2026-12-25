@@ -1,18 +1,20 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 M-Vave-OP1 contributors, GHOSTDAD */
 /* FM1ogene (docs/SPEC.md): a soft synth plays onto a loop of tape that three playheads read back in grains.
- * The screens and controls (ui.c, data.c); the synth, the tape and its heads (sound.c); what the flash keeps
+ * The screens and controls (ui.c, data.c); the synth, the tape and its heads (sound.c); the reverb
+ * (reverb.c); what the flash keeps
  * (scenes.c). The five hooks of app.h. */
 #ifndef APP_NAME
 #define APP_NAME "FM1OGENE"
 #endif
 #ifndef APP_VERSION
-#define APP_VERSION "v0.1"       /* build.py --release X.Y */
+#define APP_VERSION "v0.2b"      /* build.py --release X.Y */
 #endif
 #define APP_ID 0xA495F34Eu       /* this app's records in the store (store.c): every app its own (setup/new_project.py
                                   * draws one), so another firmware's data in the same flash reads as empty */
 
 #include "data.c"
+#include "reverb.c"
 #include "sound.c"
 #include "scenes.c"
 #include "ui.c"
