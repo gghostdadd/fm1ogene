@@ -21,7 +21,7 @@ static struct {
     uint8_t sel, page, view, snap, rec, play, hold, scene, preset;
     int8_t oct;
     uint8_t tape_q;              /* the tape quality the engine has (GLOBAL TAPE) */
-    char flash[28];
+    char flash[40];
     uint32_t flash_until;
     uint32_t enc_t[NE];          /* the last detent of each encoder (fast turns) */
     uint32_t last_buttons, last_ms;

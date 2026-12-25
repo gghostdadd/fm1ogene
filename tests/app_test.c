@@ -288,6 +288,7 @@ static void controls(void)
     press(B_REC);
     pos0[0] = ui.pos[H_REC];
     frames(20);
+    check("REC: its message whole", str_eq(ui.flash, "REC: PLAY KEYS ONTO THE TAPE"));
     check("REC: lit, the record head moves", ui.rec && host_led[panel.btn[B_REC]] && ui.pos[H_REC] != pos0[0]);
     host_png("build/shots/rec.png");
     press(B_ARP);
