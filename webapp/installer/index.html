@@ -565,7 +565,7 @@ const TEXT = {
 const sayK = (k, arg = "") => { $("status").textContent = TEXT[k] + arg; };
 const say = (txt) => { $("status").textContent = txt; };
 const log = (t) => { $("log").textContent += t + "\n"; };
-const meta = {"name": "FM1OGENE", "version": "0.1", "product": "FM-1_900", "pkg": "../../firmware/firmware-0.1.fwsc", "stock": "../../firmware/FM-1_015.fwsc"};
+const meta = {"name": "FM1OGENE", "version": "0.2", "product": "FM-1_900", "pkg": "../../firmware/firmware-0.2.fwsc", "stock": "../../firmware/FM-1_015.fwsc"};
 let image = null, writing = false, stock = null, stockEpoch = 0;
 $("title").textContent = document.title = `${meta.name} ${meta.version}`;
 const lock = (on) => {
