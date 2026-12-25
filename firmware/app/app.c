@@ -8,7 +8,7 @@
 #define APP_NAME "FM1OGENE"
 #endif
 #ifndef APP_VERSION
-#define APP_VERSION "v0.2b"      /* build.py --release X.Y */
+#define APP_VERSION "v0.2"       /* build.py --release X.Y */
 #endif
 #define APP_ID 0xA495F34Eu       /* this app's records in the store (store.c): every app its own (setup/new_project.py
                                   * draws one), so another firmware's data in the same flash reads as empty */

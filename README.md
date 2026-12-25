@@ -6,7 +6,7 @@ A tape-loop soundscape instrument for the **M-VAVE FM-1** pocket synthesizer. A 
 
 **[Install it on your FM-1](https://gghostdadd.github.io/fm1ogene/webapp/installer/)**: open the page in Chrome or Edge, connect the FM-1 by USB, press **Install**, and allow MIDI when the browser asks. The same page can return the FM-1 to the official firmware. Read [Safety](#safety) first.
 
-Version 0.1 ([release](https://github.com/gghostdadd/fm1ogene/releases/tag/v0.1)).
+Version 0.2 ([release](https://github.com/gghostdadd/fm1ogene/releases/tag/v0.2)).
 
 | Overview | Grains on the tape | Synth |
 | :---: | :---: | :---: |
@@ -17,6 +17,7 @@ Version 0.1 ([release](https://github.com/gghostdadd/fm1ogene/releases/tag/v0.1)
 - **Synth:** 4 voices, 8 editable presets
 - **Tape:** up to 14 s at the default quality, with feedback, saturation, wow and tone
 - **Three playheads:** speed up to 8x, forward, reverse or ping-pong, each with its own level, pan, grains and drift
+- **Reverb:** a plate from 0.4 to 30 s, or frozen
 - **Scenes:** 8 slots that keep every setting (the recording itself is not saved)
 - **MIDI in:** USB and TRS, notes and CCs
 
